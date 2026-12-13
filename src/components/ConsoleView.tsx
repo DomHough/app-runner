@@ -4,6 +4,7 @@ import { NOWRAP_COLS, getConsole, getLogWrap, setLogWrap, type LogWrap } from ".
 export default function ConsoleView({ appId }: { appId: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
+  const [atBottom, setAtBottom] = useState(true);
   const [wrap, setWrap] = useState<LogWrap>(getLogWrap);
 
   useEffect(() => {
@@ -26,7 +27,15 @@ export default function ConsoleView({ appId }: { appId: string }) {
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(box);
+    // xterm follows new output only while the view is at the bottom; scrolling up pauses that.
+    const check = () => {
+      const b = c.term.buffer.active;
+      setAtBottom(b.viewportY >= b.baseY);
+    };
+    check();
+    const subs = [c.term.onScroll(check), c.term.onWriteParsed(check)];
     return () => {
+      subs.forEach((d) => d.dispose());
       ro.disconnect();
       if (c.el.parentElement === box) box.removeChild(c.el);
     };
@@ -63,7 +72,11 @@ export default function ConsoleView({ appId }: { appId: string }) {
           <option value="wrap">Wrap lines</option>
           <option value="nowrap">One line per entry</option>
         </select>
-        <button onClick={() => getConsole(appId).term.scrollToBottom()}>Scroll to end</button>
+        {!atBottom && (
+          <button className="primary" onClick={() => getConsole(appId).term.scrollToBottom()}>
+            Jump to latest ↓
+          </button>
+        )}
         <button onClick={() => getConsole(appId).term.clear()}>Clear</button>
       </div>
       <div className={`console-host ${wrap}`} ref={host} />
