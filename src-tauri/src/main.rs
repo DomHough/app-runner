@@ -93,11 +93,17 @@ struct Snapshot {
 
 #[tauri::command]
 fn get_state(ctx: State<Ctx>) -> Snapshot {
+    snapshot(&ctx)
+}
+
+fn snapshot(ctx: &Ctx) -> Snapshot {
+    // Lock once: a second `lock()` in the same expression deadlocks the UI thread.
+    let config = ctx.config.lock().unwrap();
     Snapshot {
-        config: ctx.config.lock().unwrap().clone(),
+        compose: compose_overview(&config),
+        config: config.clone(),
         profiles: ctx.profiles.clone(),
         states: ctx.manager.all_states(),
-        compose: compose_overview(&ctx.config.lock().unwrap()),
     }
 }
 
@@ -396,4 +402,32 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running App Runner");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Ignore;
+    impl Sink for Ignore {
+        fn output(&self, _id: &str, _data: &str) {}
+        fn state(&self, _ev: &StateEvent) {}
+    }
+
+    /// The window stays blank and unresponsive if this never returns.
+    #[test]
+    fn snapshot_returns() {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ctx = Ctx {
+                manager: Manager::new(Arc::new(Ignore)),
+                config: Mutex::new(Config::default()),
+                dir: PathBuf::new(),
+                profiles: profiles::builtin(),
+            };
+            snapshot(&ctx);
+            done.send(()).unwrap();
+        });
+        assert!(result.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "snapshot deadlocked");
+    }
 }
