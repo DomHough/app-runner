@@ -66,7 +66,13 @@ pub fn build(app: &App, profile: &Profile, windows: bool) -> Result<LaunchSpec> 
         Launcher::Maven { goals } => {
             let wrapper = dir.join(if windows { "mvnw.cmd" } else { "mvnw" });
             let program = if wrapper.exists() {
-                wrapper.to_string_lossy().to_string()
+                if windows {
+                    // Relative to the working directory: a quoted absolute path breaks
+                    // `cmd /C` as soon as another argument needs quoting.
+                    ".\\mvnw.cmd".into()
+                } else {
+                    wrapper.to_string_lossy().to_string()
+                }
             } else if windows {
                 "mvn.cmd".into()
             } else {

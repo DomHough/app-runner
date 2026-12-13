@@ -140,6 +140,14 @@ impl Manager {
         self.sink.output(id, text);
     }
 
+    fn answer_cursor_query(&self, id: &str, gen: u64) {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(run) = g.runs.get_mut(id).filter(|r| r.gen == gen) {
+            let _ = run.writer.write_all(b"\x1b[1;1R");
+            let _ = run.writer.flush();
+        }
+    }
+
     /// Update a live run (only if it is still the same generation) and notify.
     fn update(&self, id: &str, gen: u64, state: Option<RunState>, url: Option<String>) {
         let ev = {
@@ -231,6 +239,11 @@ impl Manager {
                 carry.drain(..valid);
                 if text.is_empty() {
                     continue;
+                }
+                // ConPTY asks for the cursor position on startup and holds back all
+                // output until it gets an answer. The console is read-only, so reply here.
+                if cfg!(windows) && text.contains("\x1b[6n") {
+                    m.answer_cursor_query(&id, gen);
                 }
                 m.emit_output(&id, &text);
                 line.push_str(&text);
@@ -474,5 +487,45 @@ mod tests {
         assert!(wait_for(|| last_state(&m) == Some(RunState::Running)));
         m.stop_all();
         assert!(!m.is_active("t"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::launch;
+    use crate::model::App;
+    use crate::profiles::{builtin, SPRING_BOOT};
+
+    struct Ignore;
+    impl Sink for Ignore {
+        fn output(&self, _id: &str, _data: &str) {}
+        fn state(&self, _ev: &StateEvent) {}
+    }
+
+    /// Covers both ways a launch used to fail on Windows: ConPTY holding back
+    /// output, and `cmd /C` mangling a wrapper path that contains spaces.
+    #[test]
+    fn runs_wrapper_in_folder_with_spaces() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("my app");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("mvnw.cmd"), "@echo wrapper-ran\r\n").unwrap();
+        let app = App {
+            id: "t".into(),
+            name: "t".into(),
+            path: dir.to_string_lossy().to_string(),
+            profile_id: SPRING_BOOT.into(),
+            values: [("jvmArgs".to_string(), "-Da=1 -Db=2".into())].into(),
+            targets: Default::default(),
+            extra_env: Default::default(),
+        };
+        let profile = builtin().into_iter().find(|p| p.id == SPRING_BOOT).unwrap();
+        let m = Manager::new(Arc::new(Ignore));
+        m.start(&launch::build(&app, &profile, true).unwrap()).unwrap();
+        let done = m.wait_stopped("t", Duration::from_secs(20));
+        let out = m.buffer("t");
+        m.stop_all();
+        assert!(done && out.matches("wrapper-ran").count() >= 1, "{out:?}");
     }
 }
