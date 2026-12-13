@@ -72,7 +72,7 @@ export default function AppView(p: Props) {
       <header className="app-header">
         <div>
           <h1>{draft.name}</h1>
-          <div className="sub"><GitStatus info={git.info} busy={git.busy} onRefresh={git.refresh} /></div>
+          <div className="sub"><GitStatus info={git.info} busy={git.busy} appId={draft.id} running={isActive(appState)} onRefresh={git.refresh} onError={p.onError} /></div>
           {config && (
             <div className="sub">
               <span className={`dot ${st}`} /> {config.name}: {label}

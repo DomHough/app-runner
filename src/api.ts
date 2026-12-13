@@ -75,6 +75,12 @@ export interface GitInfo {
   fetchFailed: boolean;
 }
 
+export interface GitBranches {
+  current: string | null;
+  local: string[];
+  remote: string[];
+}
+
 export interface ComposeInfo {
   status: DockerStatus;
   running: string[];
@@ -104,6 +110,9 @@ export const api = {
   dockerStatus: () => invoke<DockerStatus>("docker_status"),
   startDocker: () => invoke<void>("start_docker"),
   gitStatus: (id: string, fetch: boolean) => invoke<GitInfo>("git_status", { id, fetch }),
+  gitBranches: (id: string) => invoke<GitBranches>("git_branches", { id }),
+  gitCheckout: (id: string, branch: string) => invoke<void>("git_checkout", { id, branch }),
+  gitPull: (id: string) => invoke<string>("git_pull", { id }),
   composeInfo: (id: string) => invoke<ComposeInfo>("compose_info", { id }),
   composeUp: (id: string) => invoke<string>("compose_up", { id }),
   composeStop: (id: string) => invoke<string>("compose_stop", { id }),

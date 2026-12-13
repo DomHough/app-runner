@@ -113,3 +113,5 @@ small, .muted { color: var(--muted); }
 .git-badge.info { color: #6ea0ff; border-color: #3a5a99; }
 .link-btn { background: none; border: none; padding: 0 4px; color: var(--muted); cursor: pointer; }
 .link-btn:hover:not(:disabled) { color: var(--text); }
+.git-select { font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 1px 4px; max-width: 220px; }
+.git-pull { font-size: 12px; padding: 0 8px; }

@@ -44,7 +44,7 @@ impl GitInfo {
 }
 
 enum Out {
-    Done { ok: bool, stdout: String },
+    Done { ok: bool, stdout: String, stderr: String },
     NotFound,
     TimedOut,
 }
@@ -58,38 +58,43 @@ fn git(dir: &Path, args: &[&str], limit: Duration) -> Out {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+    let mut child = match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(ch) => ch,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Out::NotFound,
-        Err(_) => return Out::Done { ok: false, stdout: String::new() },
+        Err(_) => return Out::Done { ok: false, stdout: String::new(), stderr: String::new() },
     };
     // Drain stdout on a thread so a large output cannot block the child.
-    let mut pipe = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(p) = pipe.as_mut() {
-            let _ = std::io::Read::read_to_string(p, &mut s);
-        }
-        s
-    });
+    fn drain<R: std::io::Read + Send + 'static>(mut pipe: Option<R>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(p) = pipe.as_mut() {
+                let _ = std::io::Read::read_to_string(p, &mut s);
+            }
+            s
+        })
+    }
+    let reader = drain(child.stdout.take());
+    let err_reader = drain(child.stderr.take());
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(st)) => return Out::Done { ok: st.success(), stdout: reader.join().unwrap_or_default() },
+            Ok(Some(st)) => {
+                return Out::Done { ok: st.success(), stdout: reader.join().unwrap_or_default(), stderr: err_reader.join().unwrap_or_default() }
+            }
             Ok(None) if start.elapsed() > limit => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Out::TimedOut;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(30)),
-            Err(_) => return Out::Done { ok: false, stdout: String::new() },
+            Err(_) => return Out::Done { ok: false, stdout: String::new(), stderr: String::new() },
         }
     }
 }
 
 fn ok_text(dir: &Path, args: &[&str]) -> Option<String> {
     match git(dir, args, Duration::from_secs(5)) {
-        Out::Done { ok: true, stdout } => Some(stdout.trim().to_string()),
+        Out::Done { ok: true, stdout, .. } => Some(stdout.trim().to_string()),
         _ => None,
     }
 }
@@ -105,7 +110,7 @@ fn parse_counts(s: &str) -> (u32, u32) {
 pub fn status(dir: &Path, fetch: bool, fetch_limit: Duration) -> GitInfo {
     match git(dir, &["rev-parse", "--is-inside-work-tree"], Duration::from_secs(5)) {
         Out::NotFound => return GitInfo::empty(GitState::Missing),
-        Out::Done { ok: true, ref stdout } if stdout.trim() == "true" => {}
+        Out::Done { ok: true, ref stdout, .. } if stdout.trim() == "true" => {}
         _ => return GitInfo::empty(GitState::NotRepo),
     }
     let mut info = GitInfo::empty(GitState::Ok);
@@ -131,6 +136,82 @@ pub fn status(dir: &Path, fetch: bool, fetch_limit: Duration) -> GitInfo {
         }
     }
     info
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Branches {
+    pub current: Option<String>,
+    /// Local branch names.
+    pub local: Vec<String>,
+    /// Remote-only branches (no local branch of that name), e.g. `origin/feature`.
+    pub remote: Vec<String>,
+}
+
+fn lines(s: &str) -> Vec<String> {
+    s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+pub fn branches(dir: &Path) -> Branches {
+    let local = lines(&ok_text(dir, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).unwrap_or_default());
+    let remote = lines(&ok_text(dir, &["for-each-ref", "--format=%(refname:short)", "refs/remotes"]).unwrap_or_default())
+        .into_iter()
+        .filter(|r| !r.ends_with("/HEAD") && r.contains('/'))
+        .filter(|r| !local.contains(&r.split_once('/').unwrap().1.to_string()))
+        .collect();
+    let current = ok_text(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty());
+    Branches { current, local, remote }
+}
+
+fn has_changes(dir: &Path) -> bool {
+    ok_text(dir, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()).unwrap_or(false)
+}
+
+fn failure(out: Out, what: &str) -> String {
+    match out {
+        Out::NotFound => "git is not installed".into(),
+        Out::TimedOut => format!("{what} timed out"),
+        Out::Done { stderr, stdout, .. } => {
+            let msg = if stderr.trim().is_empty() { stdout } else { stderr };
+            let msg = msg.trim();
+            if msg.is_empty() { format!("{what} failed") } else { msg.to_string() }
+        }
+    }
+}
+
+/// Switches branch. A remote-only name like `origin/feature` creates a tracking branch.
+/// Refuses when there are uncommitted changes to tracked files.
+pub fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
+    if branch.starts_with('-') {
+        return Err("invalid branch name".into());
+    }
+    if has_changes(dir) {
+        return Err("You have uncommitted changes. Commit or stash them before switching branches.".into());
+    }
+    let b = branches(dir);
+    let out = if b.remote.iter().any(|r| r == branch) {
+        let local = branch.split_once('/').map(|x| x.1).unwrap_or(branch);
+        git(dir, &["checkout", "--track", "-b", local, branch], Duration::from_secs(60))
+    } else if b.local.iter().any(|l| l == branch) {
+        git(dir, &["checkout", branch], Duration::from_secs(60))
+    } else {
+        return Err(format!("unknown branch {branch}"));
+    };
+    match out {
+        Out::Done { ok: true, .. } => Ok(()),
+        o => Err(failure(o, "checkout")),
+    }
+}
+
+/// Fast-forward pull of the current branch; never creates merge commits or rebases.
+pub fn pull_ff(dir: &Path) -> Result<String, String> {
+    if has_changes(dir) {
+        return Err("You have uncommitted changes. Commit or stash them before pulling.".into());
+    }
+    match git(dir, &["pull", "--ff-only"], Duration::from_secs(90)) {
+        Out::Done { ok: true, stdout, .. } => Ok(stdout.trim().to_string()),
+        o => Err(failure(o, "pull")),
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +268,28 @@ mod tests {
         commit(&b, "local");
         let i = status(&b, false, lim);
         assert_eq!((i.ahead, i.behind), (1, 1));
+
+        // Fast-forward refuses a diverged branch, then works once ahead is gone.
+        assert!(pull_ff(&b).is_err());
+        run(&b, &["reset", "-q", "--hard", "origin/main"]);
+        assert!(pull_ff(&b).is_ok());
+
+        // Branch listing and switching, incl. creating a tracking branch.
+        run(&a, &["checkout", "-q", "-b", "feat"]);
+        commit(&a, "feat");
+        run(&a, &["push", "-q", "-u", "origin", "feat"]);
+        status(&b, true, lim);
+        let br = branches(&b);
+        assert_eq!(br.current.as_deref(), Some("main"));
+        assert_eq!(br.remote, vec!["origin/feat".to_string()]);
+        checkout(&b, "origin/feat").unwrap();
+        assert_eq!(branches(&b).current.as_deref(), Some("feat"));
+        checkout(&b, "main").unwrap();
+        std::fs::write(b.join("one"), "changed").unwrap();
+        assert!(checkout(&b, "feat").unwrap_err().contains("uncommitted"));
+        assert!(checkout(&b, "--evil").is_err());
+        run(&b, &["checkout", "-q", "--", "one"]);
+        commit(&b, "local");
 
         run(&b, &["checkout", "-q", "--detach"]);
         let i = status(&b, false, lim);
