@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, type Group } from "./api";
+import { api, type App as AppModel, type Group } from "./api";
 import { useRunner } from "./useRunner";
 import { disposeConsole } from "./terminals";
 import Sidebar from "./components/Sidebar";
@@ -10,9 +10,15 @@ import GroupDialog from "./components/GroupDialog";
 export default function App() {
   const r = useRunner();
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedConfig, setSelectedConfig] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
 
   const app = r.apps.find((a) => a.id === selected) ?? r.apps[0] ?? null;
+  const configId = app?.configs.find((c) => c.id === selectedConfig)?.id ?? app?.configs[0]?.id ?? null;
+  const select = (appId: string, cfgId: string | null) => {
+    setSelected(appId);
+    setSelectedConfig(cfgId);
+  };
 
   const addApp = () =>
     r.run(async () => {
@@ -20,19 +26,34 @@ export default function App() {
       if (typeof dir !== "string") return;
       const added = await api.addApp(dir);
       await r.refresh();
-      setSelected(added.id);
+      select(added.id, added.configs[0]?.id ?? null);
     });
 
-  const removeApp = (id: string) =>
+  const removeApp = (a: AppModel) =>
     r.run(async () => {
-      await api.removeApp(id);
+      await api.removeApp(a.id);
+      a.configs.forEach((c) => disposeConsole(c.id));
+      await r.refresh();
+      select("", null);
+    });
+
+  const addConfig = (a: AppModel, folder: string, profileId?: string) =>
+    r.run(async () => {
+      const c = await api.addConfig(a.id, folder, profileId);
+      await r.refresh();
+      select(a.id, c.id);
+    });
+
+  const removeConfig = (a: AppModel, id: string) =>
+    r.run(async () => {
+      await api.removeConfig(a.id, id);
       disposeConsole(id);
       await r.refresh();
-      setSelected(null);
+      setSelectedConfig(null);
     });
 
   const newGroup = () =>
-    setEditingGroup({ id: `group-${Date.now().toString(36)}`, name: "", appIds: [], waitForReady: true });
+    setEditingGroup({ id: `group-${Date.now().toString(36)}`, name: "", configIds: [], waitForReady: true });
 
   return (
     <div className="layout">
@@ -41,13 +62,15 @@ export default function App() {
         groups={r.groups}
         profiles={r.profiles}
         states={r.states}
-        selectedId={app?.id ?? null}
-        onSelect={setSelected}
+        selectedConfigId={configId}
+        onSelect={select}
         onAdd={addApp}
         onNewGroup={newGroup}
         onEditGroup={setEditingGroup}
-        onStart={(id) => r.run(() => api.startApp(id))}
-        onStop={(id) => r.run(() => api.stopApp(id))}
+        onStartConfig={(id) => r.run(() => api.startConfig(id))}
+        onStopConfig={(id) => r.run(() => api.stopConfig(id))}
+        onStartApp={(id) => r.run(() => api.startApp(id))}
+        onStopApp={(id) => r.run(() => api.stopApp(id))}
         onStartGroup={(id) => r.run(() => api.startGroup(id))}
         onStopGroup={(id) => r.run(() => api.stopGroup(id))}
       />
@@ -60,20 +83,25 @@ export default function App() {
         )}
         {app ? (
           <AppView
-            key={app.id}
+            key={`${app.id}:${app.configs.map((c) => c.id).join(",")}`}
             app={app}
             apps={r.apps}
-            profile={r.profiles.find((p) => p.id === app.profileId)}
-            state={r.states[app.id]}
+            profiles={r.profiles}
+            configId={configId}
             states={r.states}
+            onSelectConfig={setSelectedConfig}
             onSave={(a) => r.run(async () => {
               r.setApps((list) => list.map((x) => (x.id === a.id ? a : x)));
               await api.saveApp(a);
             })}
-            onStart={() => r.run(() => api.startApp(app.id))}
-            onStop={() => r.run(() => api.stopApp(app.id))}
-            onRestart={() => r.run(() => api.restartApp(app.id))}
-            onRemove={() => removeApp(app.id)}
+            onStart={(id) => r.run(() => api.startConfig(id))}
+            onStop={(id) => r.run(() => api.stopConfig(id))}
+            onRestart={(id) => r.run(() => api.restartConfig(id))}
+            onStartAll={() => r.run(() => api.startApp(app.id))}
+            onStopAll={() => r.run(() => api.stopApp(app.id))}
+            onAddConfig={(folder, pid) => addConfig(app, folder, pid)}
+            onRemoveConfig={(id) => removeConfig(app, id)}
+            onRemoveApp={() => removeApp(app)}
           />
         ) : (
           <div className="empty">

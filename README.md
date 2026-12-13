@@ -1,8 +1,10 @@
 # App Runner
 
 A lightweight Windows desktop launcher for Spring Boot (Maven) and TanStack Start apps.
-Register project folders, pick launch settings with native controls, run apps (singly or as
-groups), and watch coloured, read-only console output. Stops every launched app when closed.
+Register a project folder as one app, give it one or more launch configurations (e.g. a Spring
+Boot backend and a TanStack Start frontend, each with its own working sub-folder for monorepos,
+settings and console), run them singly, all at once ("Run all"), or in cross-app groups, and
+watch coloured, read-only console output. Stops every launched app when closed.
 
 ## Stack
 Tauri 2 (Rust) + React/TypeScript. Each app runs in a pseudo-terminal (ConPTY on Windows)

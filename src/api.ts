@@ -18,20 +18,30 @@ export interface Profile {
   fields: Field[];
 }
 
-export interface App {
+/** One way of launching part of an app; its id is also its process/console id. */
+export interface LaunchConfig {
   id: string;
   name: string;
-  path: string;
+  /** Working folder, relative to the app folder (empty = the app folder itself). */
+  folder: string;
   profileId: string;
   values: Record<string, unknown>;
   targets: Record<string, Target>;
   extraEnv: Record<string, string>;
 }
 
+export interface App {
+  id: string;
+  name: string;
+  path: string;
+  configs: LaunchConfig[];
+  waitForReady: boolean;
+}
+
 export interface Group {
   id: string;
   name: string;
-  appIds: string[];
+  configIds: string[];
   waitForReady: boolean;
 }
 
@@ -53,19 +63,31 @@ export interface Snapshot {
 export const api = {
   getState: () => invoke<Snapshot>("get_state"),
   addApp: (path: string) => invoke<App>("add_app", { path }),
+  addConfig: (appId: string, folder: string, profileId?: string) =>
+    invoke<LaunchConfig>("add_config", { appId, folder, profileId: profileId ?? null }),
+  removeConfig: (appId: string, configId: string) => invoke<void>("remove_config", { appId, configId }),
   saveApp: (app: App) => invoke<void>("save_app", { app }),
   removeApp: (id: string) => invoke<void>("remove_app", { id }),
   saveGroup: (group: Group) => invoke<void>("save_group", { group }),
   removeGroup: (id: string) => invoke<void>("remove_group", { id }),
-  appOptions: (id: string) => invoke<Record<string, string[]>>("app_options", { id }),
+  configOptions: (id: string) => invoke<Record<string, string[]>>("config_options", { id }),
   portIsFree: (port: number) => invoke<boolean>("port_is_free", { port }),
   freePort: (start: number) => invoke<number | null>("free_port", { start }),
+  startConfig: (id: string) => invoke<void>("start_config", { id }),
+  stopConfig: (id: string) => invoke<void>("stop_config", { id }),
+  restartConfig: (id: string) => invoke<void>("restart_config", { id }),
+  /** Run / stop every configuration of an app. */
   startApp: (id: string) => invoke<void>("start_app", { id }),
   stopApp: (id: string) => invoke<void>("stop_app", { id }),
-  restartApp: (id: string) => invoke<void>("restart_app", { id }),
   startGroup: (id: string) => invoke<void>("start_group", { id }),
   stopGroup: (id: string) => invoke<void>("stop_group", { id }),
   getBuffer: (id: string) => invoke<string>("get_buffer", { id }),
 };
+
+/** Summary state of several configs: running beats starting beats crashed. */
+export function combinedState(states: Array<RunState | undefined>): RunState {
+  for (const s of ["stopping", "starting", "running", "crashed"] as RunState[]) if (states.includes(s)) return s;
+  return "stopped";
+}
 
 export const isActive = (s?: RunState) => s === "starting" || s === "running" || s === "stopping";

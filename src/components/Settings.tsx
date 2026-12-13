@@ -1,62 +1,84 @@
 import { useEffect, useState } from "react";
-import { api, type App, type Field, type Profile, type RunState, type StateEvent, type Target } from "../api";
+import { api, type App, type Field, type LaunchConfig, type Profile, type RunState, type StateEvent, type Target } from "../api";
 
 interface Props {
   app: App;
+  config: LaunchConfig;
   apps: App[];
   profile: Profile;
   running: boolean;
   states: Record<string, StateEvent>;
-  onChange: (a: App) => void;
-  onRemove: () => void;
+  onApp: (patch: Partial<App>) => void;
+  onChange: (c: LaunchConfig) => void;
+  onRemoveConfig: () => void;
+  onRemoveApp: () => void;
 }
 
 const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 const targetMode = (t?: Target) => (t && "arg" in t ? "arg" : "env");
 const targetText = (t?: Target) => (!t ? "" : "arg" in t ? t.arg : t.env);
 
-export default function Settings({ app, apps, profile, running, states, onChange, onRemove }: Props) {
+export default function Settings({ app, config, apps, profile, running, states, onApp, onChange, onRemoveConfig, onRemoveApp }: Props) {
   const [options, setOptions] = useState<Record<string, string[]>>({});
   useEffect(() => {
-    api.appOptions(app.id).then(setOptions).catch(() => setOptions({}));
-  }, [app.id]);
+    api.configOptions(config.id).then(setOptions).catch(() => setOptions({}));
+  }, [config.id, config.folder]);
 
-  const set = (key: string, value: unknown) => onChange({ ...app, values: { ...app.values, [key]: value } });
-  const val = (f: Field) => app.values[f.key] ?? f.default;
+  const set = (key: string, value: unknown) => onChange({ ...config, values: { ...config.values, [key]: value } });
+  const val = (f: Field) => config.values[f.key] ?? f.default;
 
   return (
     <div className="settings">
-      {running && <p className="note">Changes apply the next time the app starts.</p>}
+      {running && <p className="note">Changes apply the next time this configuration starts.</p>}
 
       <label className="field">
-        <span>Name</span>
-        <input value={app.name} onChange={(e) => onChange({ ...app, name: e.target.value })} />
+        <span>App name</span>
+        <input value={app.name} onChange={(e) => onApp({ name: e.target.value })} />
       </label>
       <div className="field">
-        <span>Folder</span>
+        <span>App folder</span>
         <code className="path">{app.path}</code>
       </div>
+      <label className="check-row">
+        <input type="checkbox" checked={app.waitForReady} onChange={(e) => onApp({ waitForReady: e.target.checked })} />
+        <span>“Run all” waits for each configuration to be ready before starting the next</span>
+      </label>
+
+      <h3>Configuration</h3>
+      <label className="field">
+        <span>Name</span>
+        <input value={config.name} onChange={(e) => onChange({ ...config, name: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>Working folder (relative to the app folder)</span>
+        <input
+          value={config.folder}
+          placeholder="(app folder)"
+          onChange={(e) => onChange({ ...config, folder: e.target.value })}
+        />
+      </label>
 
       <h3>{profile.name} launch settings</h3>
       {profile.fields.map((f) => (
         <FieldEditor
           key={f.key}
           field={f}
-          app={app}
+          config={config}
           apps={apps}
           states={states}
           running={running}
           value={val(f)}
           options={options[f.key] ?? []}
           onValue={(v) => set(f.key, v)}
-          onTarget={(t) => onChange({ ...app, targets: { ...app.targets, [f.key]: t } })}
+          onTarget={(t) => onChange({ ...config, targets: { ...config.targets, [f.key]: t } })}
         />
       ))}
 
-      <EnvEditor env={app.extraEnv} onChange={(extraEnv) => onChange({ ...app, extraEnv })} />
+      <EnvEditor env={config.extraEnv} onChange={(extraEnv) => onChange({ ...config, extraEnv })} />
 
       <div className="danger-zone">
-        <button className="danger" onClick={onRemove}>Remove app from launcher</button>
+        {app.configs.length > 1 && <button className="danger" onClick={onRemoveConfig}>Remove this configuration</button>}
+        <button className="danger" onClick={onRemoveApp}>Remove app from launcher</button>
         <small>Your project files are not touched.</small>
       </div>
     </div>
@@ -65,7 +87,7 @@ export default function Settings({ app, apps, profile, running, states, onChange
 
 interface FieldProps {
   field: Field;
-  app: App;
+  config: LaunchConfig;
   apps: App[];
   states: Record<string, StateEvent>;
   running: boolean;
@@ -75,7 +97,7 @@ interface FieldProps {
   onTarget: (t: Target) => void;
 }
 
-function FieldEditor({ field: f, app, apps, states, running, value, options, onValue, onTarget }: FieldProps) {
+function FieldEditor({ field: f, config, apps, states, running, value, options, onValue, onTarget }: FieldProps) {
   const active = (s?: RunState) => s === "starting" || s === "running" || s === "stopping";
   const [inUse, setInUse] = useState(false);
   const port = typeof value === "number" ? value : Number(value);
@@ -90,10 +112,13 @@ function FieldEditor({ field: f, app, apps, states, running, value, options, onV
   }, [f.kind, port, running]);
 
   if (f.kind === "port") {
-    const clash = apps.find(
-      (a) => a.id !== app.id && active(states[a.id]?.state) && Number(a.values[f.key]) === port,
-    );
-    const target = app.targets[f.key] ?? f.target;
+    // another running configuration (of any app) using the same port
+    const clash = apps
+      .flatMap((a) => a.configs.map((c) => ({ app: a, cfg: c })))
+      .find(
+        ({ cfg }) => cfg.id !== config.id && cfg.profileId === config.profileId && active(states[cfg.id]?.state) && Number(cfg.values[f.key] ?? f.default) === port,
+      );
+    const target = config.targets[f.key] ?? f.target;
     return (
       <div className="field">
         <span>{f.label}</span>
@@ -109,7 +134,7 @@ function FieldEditor({ field: f, app, apps, states, running, value, options, onV
             Pick free port
           </button>
           {!running && inUse && <span className="warn">Port {port} is in use</span>}
-          {clash && <span className="warn">Also used by {clash.name}</span>}
+          {clash && <span className="warn">Also used by {clash.app.name} / {clash.cfg.name}</span>}
         </div>
         {f.targetEditable && (
           <div className="inline target">
