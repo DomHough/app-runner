@@ -494,7 +494,7 @@ mod tests {
 mod windows_tests {
     use super::*;
     use crate::launch;
-    use crate::model::App;
+    use crate::model::{App, LaunchConfig};
     use crate::profiles::{builtin, SPRING_BOOT};
 
     struct Ignore;
@@ -511,18 +511,25 @@ mod windows_tests {
         let dir = root.path().join("my app");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("mvnw.cmd"), "@echo wrapper-ran\r\n").unwrap();
-        let app = App {
+        let cfg = LaunchConfig {
             id: "t".into(),
             name: "t".into(),
-            path: dir.to_string_lossy().to_string(),
+            folder: String::new(),
             profile_id: SPRING_BOOT.into(),
             values: [("jvmArgs".to_string(), "-Da=1 -Db=2".into())].into(),
             targets: Default::default(),
             extra_env: Default::default(),
         };
+        let app = App {
+            id: "t".into(),
+            name: "t".into(),
+            path: dir.to_string_lossy().to_string(),
+            configs: vec![cfg.clone()],
+            wait_for_ready: true,
+        };
         let profile = builtin().into_iter().find(|p| p.id == SPRING_BOOT).unwrap();
         let m = Manager::new(Arc::new(Ignore));
-        m.start(&launch::build(&app, &profile, true).unwrap()).unwrap();
+        m.start(&launch::build(&app, &cfg, &profile, true).unwrap()).unwrap();
         let done = m.wait_stopped("t", Duration::from_secs(20));
         let out = m.buffer("t");
         m.stop_all();
