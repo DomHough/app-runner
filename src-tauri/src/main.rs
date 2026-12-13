@@ -331,6 +331,23 @@ fn config_options(ctx: State<Ctx>, id: String) -> Res<BTreeMap<String, Vec<Strin
     Ok(profiles::resolve_options(profile, &lc.dir(&app.path)))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandPreview {
+    command: String,
+    cwd: String,
+    env: BTreeMap<String, String>,
+}
+
+/// The command a configuration would launch with, for the (possibly unsaved) edited values.
+#[tauri::command]
+fn preview_command(ctx: State<Ctx>, app_path: String, config: LaunchConfig) -> Res<CommandPreview> {
+    let profile = ctx.profiles.iter().find(|p| p.id == config.profile_id).ok_or("unknown profile")?;
+    let app = App { id: String::new(), name: String::new(), path: app_path, configs: vec![], wait_for_ready: true };
+    let spec = launch::build(&app, &config, profile, cfg!(windows)).map_err(err)?;
+    Ok(CommandPreview { command: spec.display, cwd: spec.cwd, env: spec.env })
+}
+
 #[tauri::command]
 fn port_is_free(port: u16) -> bool {
     ports::is_free(port)
@@ -436,7 +453,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state, add_app, add_config, save_app, remove_app, remove_config, save_group, remove_group,
-            config_options, port_is_free, free_port, start_config, stop_config, restart_config, start_app,
+            config_options, preview_command, port_is_free, free_port, start_config, stop_config, restart_config, start_app,
             stop_app, start_group, stop_group,
             get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop,
             git_status, git_branches, git_checkout, git_pull

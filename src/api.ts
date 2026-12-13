@@ -86,6 +86,12 @@ export interface ComposeInfo {
   running: string[];
 }
 
+export interface CommandPreview {
+  command: string;
+  cwd: string;
+  env: Record<string, string>;
+}
+
 export const api = {
   getState: () => invoke<Snapshot>("get_state"),
   addApp: (path: string) => invoke<App>("add_app", { path }),
@@ -97,6 +103,8 @@ export const api = {
   saveGroup: (group: Group) => invoke<void>("save_group", { group }),
   removeGroup: (id: string) => invoke<void>("remove_group", { id }),
   configOptions: (id: string) => invoke<Record<string, string[]>>("config_options", { id }),
+  previewCommand: (appPath: string, config: LaunchConfig) =>
+    invoke<CommandPreview>("preview_command", { appPath, config }),
   portIsFree: (port: number) => invoke<boolean>("port_is_free", { port }),
   freePort: (start: number) => invoke<number | null>("free_port", { start }),
   startConfig: (id: string) => invoke<void>("start_config", { id }),

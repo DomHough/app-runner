@@ -7,6 +7,7 @@ import ComposePanel from "./ComposePanel";
 import type { useDocker } from "../useDocker";
 import GitStatus from "./GitStatus";
 import { useGit } from "../useGit";
+import ProfilePicker from "./ProfilePicker";
 import AddConfigDialog from "./AddConfigDialog";
 
 interface Props {
@@ -56,6 +57,14 @@ export default function AppView(p: Props) {
     [],
   );
 
+  // Settings changed in the last moment (e.g. a profile just picked) must be saved before a launch reads them.
+  const flush = () => {
+    if (pending.current) {
+      save.current(pending.current);
+      pending.current = null;
+    }
+  };
+
   const config: LaunchConfig | undefined = draft.configs.find((c) => c.id === p.configId) ?? draft.configs[0];
   const stateOf = (id: string) => p.states[id]?.state ?? "stopped";
   const appState = combinedState(draft.configs.map((c) => p.states[c.id]?.state));
@@ -85,11 +94,14 @@ export default function AppView(p: Props) {
         {config && (
           <div className="actions">
             {cs?.url && st === "running" && <button onClick={() => void openUrl(cs.url!)}>Open in browser</button>}
-            <button disabled={!active} onClick={() => p.onRestart(config.id)}>Restart</button>
+            {profile?.fields.some((f) => f.key === "profiles" && f.kind === "multiselect") && (
+              <ProfilePicker compact config={config} onChange={setConfig} />
+            )}
+            <button disabled={!active} onClick={() => { flush(); p.onRestart(config.id); }}>Restart</button>
             {active ? (
               <button className="danger" disabled={st === "stopping"} onClick={() => p.onStop(config.id)}>Stop</button>
             ) : (
-              <button className="primary" onClick={() => p.onStart(config.id)}>Run</button>
+              <button className="primary" onClick={() => { flush(); p.onStart(config.id); }}>Run</button>
             )}
           </div>
         )}
@@ -105,7 +117,7 @@ export default function AppView(p: Props) {
         {draft.configs.length > 1 && (
           <>
             {isActive(appState) && <button onClick={p.onStopAll}>Stop all</button>}
-            <button className="go" onClick={p.onStartAll}>Run all</button>
+            <button className="go" onClick={() => { flush(); p.onStartAll(); }}>Run all</button>
           </>
         )}
       </nav>
