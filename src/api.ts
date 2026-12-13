@@ -64,6 +64,17 @@ export interface Snapshot {
 
 export type DockerStatus = "running" | "stopped" | "missing";
 
+export interface GitInfo {
+  state: "ok" | "notrepo" | "missing";
+  branch: string | null;
+  detached: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  dirty: boolean;
+  fetchFailed: boolean;
+}
+
 export interface ComposeInfo {
   status: DockerStatus;
   running: string[];
@@ -92,6 +103,7 @@ export const api = {
   stopGroup: (id: string) => invoke<void>("stop_group", { id }),
   dockerStatus: () => invoke<DockerStatus>("docker_status"),
   startDocker: () => invoke<void>("start_docker"),
+  gitStatus: (id: string, fetch: boolean) => invoke<GitInfo>("git_status", { id, fetch }),
   composeInfo: (id: string) => invoke<ComposeInfo>("compose_info", { id }),
   composeUp: (id: string) => invoke<string>("compose_up", { id }),
   composeStop: (id: string) => invoke<string>("compose_stop", { id }),

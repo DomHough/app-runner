@@ -104,3 +104,12 @@ small, .muted { color: var(--muted); }
 .compose-bar button { padding: 1px 8px; font-size: 12px; }
 .badge { font-size: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; color: var(--muted); }
 .chip-hint { margin-top: 4px; }
+.git { display: inline-flex; gap: 8px; align-items: center; font-size: 12px; }
+.git.muted { color: var(--muted); }
+.git-branch { font-family: ui-monospace, Consolas, monospace; color: var(--text); }
+.git-badge { border: 1px solid var(--border); border-radius: 8px; padding: 0 7px; color: var(--muted); }
+.git-badge.ok { color: #4cc38a; border-color: #2f7d58; }
+.git-badge.warn { color: #e5a93d; border-color: #8a6a22; }
+.git-badge.info { color: #6ea0ff; border-color: #3a5a99; }
+.link-btn { background: none; border: none; padding: 0 4px; color: var(--muted); cursor: pointer; }
+.link-btn:hover:not(:disabled) { color: var(--text); }

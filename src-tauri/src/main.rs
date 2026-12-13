@@ -2,6 +2,7 @@
 
 use runner_core::config;
 use runner_core::docker::{self, DockerStatus};
+use runner_core::git::{self, GitInfo};
 use runner_core::launch::{self, LaunchSpec};
 use runner_core::model::{App, Config, Group, LaunchConfig, Profile};
 use runner_core::ports;
@@ -146,6 +147,17 @@ async fn docker_status() -> Res<DockerStatus> {
 #[tauri::command]
 async fn start_docker() -> Res<()> {
     blocking(docker::start_desktop).await?.map_err(err)
+}
+
+/// Branch and upstream comparison for an app folder. Runs off the UI thread;
+/// with `fetch` it contacts the remote first, but never for longer than 20 s.
+#[tauri::command]
+async fn git_status(ctx: State<'_, Ctx>, id: String, fetch: bool) -> Res<GitInfo> {
+    let path = {
+        let cfg = ctx.config.lock().unwrap();
+        cfg.apps.iter().find(|a| a.id == id).map(|a| PathBuf::from(&a.path)).ok_or_else(|| "unknown app".to_string())?
+    };
+    blocking(move || git::status(&path, fetch, std::time::Duration::from_secs(20))).await
 }
 
 #[tauri::command]
@@ -398,7 +410,8 @@ fn main() {
             get_state, add_app, add_config, save_app, remove_app, remove_config, save_group, remove_group,
             config_options, port_is_free, free_port, start_config, stop_config, restart_config, start_app,
             stop_app, start_group, stop_group,
-            get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop
+            get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop,
+            git_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running App Runner");
