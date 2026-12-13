@@ -1,0 +1,30 @@
+# App Runner
+
+A lightweight Windows desktop launcher for Spring Boot (Maven) and TanStack Start apps.
+Register project folders, pick launch settings with native controls, run apps (singly or as
+groups), and watch coloured, read-only console output. Stops every launched app when closed.
+
+## Stack
+Tauri 2 (Rust) + React/TypeScript. Each app runs in a pseudo-terminal (ConPTY on Windows)
+so Spring Boot and Vite colour themselves; output is rendered by xterm.js.
+
+- `crates/runner-core` – data model, profiles, launch builder, config store, process manager (unit-tested, UI-free)
+- `src-tauri` – thin Tauri shell exposing commands/events
+- `src` – React UI
+
+## Develop
+Prerequisites: Rust, Node 20+, WebView2 (preinstalled on Windows 11).
+
+```
+npm install
+npm run tauri dev      # run the app
+cargo test -p runner-core
+npm run tauri build    # NSIS installer in src-tauri/target/release/bundle
+```
+
+Config is stored in `%APPDATA%\dev.apprunner.app\apps.json`.
+
+## Adding a profile
+Profiles are data (`crates/runner-core/src/profiles.rs`): detection rules, launcher,
+ready/URL regexes, default env and selector fields (port, select, multiselect, text, toggle),
+each delivered to the app as an env var or a command-line argument.
