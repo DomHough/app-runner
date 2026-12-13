@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+
 
 /// Everything the process manager needs to start an app.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,17 +38,19 @@ fn value_string(v: &Value) -> Option<String> {
     }
 }
 
-pub fn build(app: &App, profile: &Profile, windows: bool) -> Result<LaunchSpec> {
-    if !Path::new(&app.path).is_dir() {
-        bail!("Folder not found: {}", app.path);
+pub fn build(app: &App, cfg: &LaunchConfig, profile: &Profile, windows: bool) -> Result<LaunchSpec> {
+    let dir = cfg.dir(&app.path);
+    if !dir.is_dir() {
+        bail!("Folder not found: {}", dir.display());
     }
+    let dir = dir.as_path();
     let mut env = profile.env.clone();
     let mut field_args: Vec<String> = Vec::new();
 
     for f in &profile.fields {
-        let raw = app.values.get(&f.key).or(f.default.as_ref());
+        let raw = cfg.values.get(&f.key).or(f.default.as_ref());
         let Some(value) = raw.and_then(value_string) else { continue };
-        let target = app.targets.get(&f.key).or(f.target.as_ref());
+        let target = cfg.targets.get(&f.key).or(f.target.as_ref());
         match target {
             Some(Target::Env(name)) => {
                 env.insert(name.clone(), value);
@@ -59,9 +61,8 @@ pub fn build(app: &App, profile: &Profile, windows: bool) -> Result<LaunchSpec> 
             None => {}
         }
     }
-    env.extend(app.extra_env.clone());
+    env.extend(cfg.extra_env.clone());
 
-    let dir = Path::new(&app.path);
     let (mut program, mut args) = match &profile.launcher {
         Launcher::Maven { goals } => {
             let wrapper = dir.join(if windows { "mvnw.cmd" } else { "mvnw" });
@@ -83,7 +84,7 @@ pub fn build(app: &App, profile: &Profile, windows: bool) -> Result<LaunchSpec> 
             (program, args)
         }
         Launcher::Node { script } => {
-            let pm = app
+            let pm = cfg
                 .values
                 .get("pm")
                 .and_then(value_string)
@@ -110,10 +111,10 @@ pub fn build(app: &App, profile: &Profile, windows: bool) -> Result<LaunchSpec> 
         program = "cmd".into();
     }
     Ok(LaunchSpec {
-        id: app.id.clone(),
+        id: cfg.id.clone(),
         program,
         args,
-        cwd: app.path.clone(),
+        cwd: dir.to_string_lossy().to_string(),
         env,
         ready_pattern: profile.ready_pattern.clone(),
         url_pattern: profile.url_pattern.clone(),
@@ -124,20 +125,30 @@ pub fn build(app: &App, profile: &Profile, windows: bool) -> Result<LaunchSpec> 
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use super::*;
     use crate::profiles::{builtin, SPRING_BOOT, TANSTACK_START};
     use serde_json::json;
 
-    fn app(dir: &Path, profile: &str) -> App {
-        App {
+    /// An app with a single configuration; returns both for convenience.
+    fn app(dir: &Path, profile: &str) -> (App, LaunchConfig) {
+        let cfg = LaunchConfig {
             id: "x".into(),
             name: "x".into(),
-            path: dir.to_string_lossy().to_string(),
+            folder: String::new(),
             profile_id: profile.into(),
             values: Default::default(),
             targets: Default::default(),
             extra_env: Default::default(),
-        }
+        };
+        let app = App {
+            id: "app".into(),
+            name: "x".into(),
+            path: dir.to_string_lossy().to_string(),
+            configs: vec![cfg.clone()],
+            wait_for_ready: true,
+        };
+        (app, cfg)
     }
 
     fn profile(id: &str) -> Profile {
@@ -147,11 +158,11 @@ mod tests {
     #[test]
     fn spring_uses_maven_and_env_selectors() {
         let dir = tempfile::tempdir().unwrap();
-        let mut a = app(dir.path(), SPRING_BOOT);
+        let (app, mut a) = app(dir.path(), SPRING_BOOT);
         a.values.insert("port".into(), json!(8081));
         a.values.insert("profiles".into(), json!(["local", "dev"]));
         a.values.insert("jvmArgs".into(), json!("-Xmx512m -Dfoo=bar"));
-        let s = build(&a, &profile(SPRING_BOOT), false).unwrap();
+        let s = build(&app, &a, &profile(SPRING_BOOT), false).unwrap();
         assert_eq!(s.program, "mvn");
         assert_eq!(s.env["SERVER_PORT"], "8081");
         assert_eq!(s.env["SPRING_PROFILES_ACTIVE"], "local,dev");
@@ -164,8 +175,8 @@ mod tests {
     fn maven_wrapper_preferred_and_windows_wrapped() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("mvnw.cmd"), "").unwrap();
-        let a = app(dir.path(), SPRING_BOOT);
-        let s = build(&a, &profile(SPRING_BOOT), true).unwrap();
+        let (app, a) = app(dir.path(), SPRING_BOOT);
+        let s = build(&app, &a, &profile(SPRING_BOOT), true).unwrap();
         assert_eq!(s.program, "cmd");
         assert_eq!(s.args[0], "/C");
         assert!(s.args[1].ends_with("mvnw.cmd"));
@@ -175,24 +186,39 @@ mod tests {
     fn tanstack_port_arg_and_npm_separator() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("bun.lock"), "").unwrap();
-        let mut a = app(dir.path(), TANSTACK_START);
-        let s = build(&a, &profile(TANSTACK_START), false).unwrap();
+        let (app, mut a) = app(dir.path(), TANSTACK_START);
+        let s = build(&app, &a, &profile(TANSTACK_START), false).unwrap();
         assert_eq!((s.program.as_str(), s.args.join(" ")), ("bun", "run dev --port 3000".to_string()));
 
         a.values.insert("pm".into(), json!("npm"));
-        let s = build(&a, &profile(TANSTACK_START), false).unwrap();
+        let s = build(&app, &a, &profile(TANSTACK_START), false).unwrap();
         assert_eq!(s.args.join(" "), "run dev -- --port 3000");
 
         // switch the port to an env var instead
         a.targets.insert("port".into(), Target::Env("PORT".into()));
-        let s = build(&a, &profile(TANSTACK_START), false).unwrap();
+        let s = build(&app, &a, &profile(TANSTACK_START), false).unwrap();
         assert_eq!(s.args.join(" "), "run dev");
         assert_eq!(s.env["PORT"], "3000");
     }
 
     #[test]
     fn missing_folder_is_an_error() {
-        let a = app(Path::new("/definitely/not/here"), SPRING_BOOT);
-        assert!(build(&a, &profile(SPRING_BOOT), false).is_err());
+        let (app, a) = app(Path::new("/definitely/not/here"), SPRING_BOOT);
+        assert!(build(&app, &a, &profile(SPRING_BOOT), false).is_err());
+    }
+
+    #[test]
+    fn config_subfolder_is_the_working_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("web")).unwrap();
+        std::fs::write(dir.path().join("web/bun.lock"), "").unwrap();
+        let (app, mut a) = app(dir.path(), TANSTACK_START);
+        a.folder = "web".into();
+        let s = build(&app, &a, &profile(TANSTACK_START), false).unwrap();
+        assert_eq!(s.id, "x");
+        assert_eq!(s.program, "bun");
+        assert!(s.cwd.ends_with("web"));
+        a.folder = "missing".into();
+        assert!(build(&app, &a, &profile(TANSTACK_START), false).is_err());
     }
 }

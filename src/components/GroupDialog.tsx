@@ -12,21 +12,23 @@ interface Props {
 
 export default function GroupDialog({ group, apps, isNew, onCancel, onSave, onDelete }: Props) {
   const [g, setG] = useState(group);
+  const configs = apps.flatMap((a) => a.configs.map((c) => ({ id: c.id, label: apps.length > 1 ? `${a.name} / ${c.name}` : c.name })));
+  const label = (id: string) => configs.find((c) => c.id === id)?.label ?? id;
   const toggle = (id: string) =>
     setG((cur) => ({
       ...cur,
-      appIds: cur.appIds.includes(id) ? cur.appIds.filter((x) => x !== id) : [...cur.appIds, id],
+      configIds: cur.configIds.includes(id) ? cur.configIds.filter((x) => x !== id) : [...cur.configIds, id],
     }));
   const move = (id: string, dir: -1 | 1) =>
     setG((cur) => {
-      const ids = [...cur.appIds];
+      const ids = [...cur.configIds];
       const i = ids.indexOf(id);
       const j = i + dir;
       if (i < 0 || j < 0 || j >= ids.length) return cur;
       [ids[i], ids[j]] = [ids[j], ids[i]];
-      return { ...cur, appIds: ids };
+      return { ...cur, configIds: ids };
     });
-  const valid = g.name.trim() !== "" && g.appIds.length > 0;
+  const valid = g.name.trim() !== "" && g.configIds.length > 0;
 
   return (
     <div className="modal-backdrop" onClick={onCancel}>
@@ -37,20 +39,20 @@ export default function GroupDialog({ group, apps, isNew, onCancel, onSave, onDe
           <input autoFocus value={g.name} onChange={(e) => setG({ ...g, name: e.target.value })} placeholder="API + frontend" />
         </label>
         <div className="field">
-          <span>Apps, started in this order</span>
+          <span>Launch configurations, started in this order</span>
           <div className="checklist">
-            {g.appIds.map((id) => (
+            {g.configIds.map((id) => (
               <div className="check-row" key={id}>
                 <input type="checkbox" checked onChange={() => toggle(id)} />
-                <span className="grow">{apps.find((a) => a.id === id)?.name ?? id}</span>
+                <span className="grow">{label(id)}</span>
                 <button onClick={() => move(id, -1)}>↑</button>
                 <button onClick={() => move(id, 1)}>↓</button>
               </div>
             ))}
-            {apps.filter((a) => !g.appIds.includes(a.id)).map((a) => (
+            {configs.filter((c) => !g.configIds.includes(c.id)).map((a) => (
               <div className="check-row" key={a.id}>
                 <input type="checkbox" checked={false} onChange={() => toggle(a.id)} />
-                <span className="grow muted">{a.name}</span>
+                <span className="grow muted">{a.label}</span>
               </div>
             ))}
           </div>
@@ -61,7 +63,7 @@ export default function GroupDialog({ group, apps, isNew, onCancel, onSave, onDe
             checked={g.waitForReady}
             onChange={(e) => setG({ ...g, waitForReady: e.target.checked })}
           />
-          <span>Wait for each app to be ready before starting the next</span>
+          <span>Wait for each configuration to be ready before starting the next</span>
         </label>
         <div className="modal-actions">
           {!isNew && <button className="danger" onClick={() => onDelete(g.id)}>Delete</button>}

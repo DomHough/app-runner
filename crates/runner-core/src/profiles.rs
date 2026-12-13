@@ -120,6 +120,46 @@ pub fn detect<'a>(dir: &Path, profiles: &'a [Profile]) -> Option<&'a Profile> {
     })
 }
 
+/// A launchable project found inside an app folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    /// Relative to the app folder; empty for the folder itself.
+    pub folder: String,
+    pub profile_id: String,
+}
+
+/// Looks for launchable projects in `root` itself and up to two levels of
+/// sub-folders (e.g. `backend/`, `frontend/`, `apps/web/` of a monorepo).
+/// A folder that is itself a project is not searched further.
+pub fn discover(root: &Path, profiles: &[Profile]) -> Vec<Found> {
+    let mut found = Vec::new();
+    walk(root, "", 0, profiles, &mut found);
+    found
+}
+
+fn walk(dir: &Path, rel: &str, depth: u32, profiles: &[Profile], out: &mut Vec<Found>) {
+    if let Some(p) = detect(dir, profiles) {
+        out.push(Found { folder: rel.to_string(), profile_id: p.id.clone() });
+        return;
+    }
+    if depth >= 2 {
+        return;
+    }
+    let mut subs: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with('.') && !matches!(n.as_str(), "node_modules" | "target" | "build" | "dist" | "out"))
+        .collect();
+    subs.sort();
+    for sub in subs {
+        let child = if rel.is_empty() { sub.clone() } else { format!("{rel}/{sub}") };
+        walk(&dir.join(&sub), &child, depth + 1, profiles, out);
+    }
+}
+
 /// Lockfile-based package manager guess.
 pub fn detect_package_manager(dir: &Path) -> &'static str {
     if dir.join("bun.lock").exists() || dir.join("bun.lockb").exists() {
@@ -215,5 +255,27 @@ mod tests {
         std::fs::write(ts.path().join("pnpm-lock.yaml"), "").unwrap();
         assert_eq!(detect(ts.path(), &profiles).unwrap().id, TANSTACK_START);
         assert_eq!(detect_package_manager(ts.path()), "pnpm");
+    }
+
+    #[test]
+    fn discovers_backend_and_frontend_subfolders() {
+        let root = tempfile::tempdir().unwrap();
+        let profiles = builtin();
+        assert!(discover(root.path(), &profiles).is_empty());
+        let be = root.path().join("backend");
+        let fe = root.path().join("frontend");
+        std::fs::create_dir_all(&be).unwrap();
+        std::fs::create_dir_all(fe.join("node_modules/x")).unwrap();
+        std::fs::write(be.join("pom.xml"), "spring-boot").unwrap();
+        std::fs::write(fe.join("package.json"), r#"{"dependencies":{"@tanstack/react-start":"1"}}"#).unwrap();
+        let found = discover(root.path(), &profiles);
+        let got: Vec<_> = found.iter().map(|f| (f.folder.as_str(), f.profile_id.as_str())).collect();
+        assert_eq!(got, vec![("backend", SPRING_BOOT), ("frontend", TANSTACK_START)]);
+
+        let mono = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(mono.path().join("apps/api")).unwrap();
+        std::fs::write(mono.path().join("apps/api/pom.xml"), "spring-boot").unwrap();
+        let got = discover(mono.path(), &profiles);
+        assert_eq!(got, vec![Found { folder: "apps/api".into(), profile_id: SPRING_BOOT.into() }]);
     }
 }

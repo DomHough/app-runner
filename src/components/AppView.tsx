@@ -1,24 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { isActive, type App, type Profile, type StateEvent } from "../api";
+import { combinedState, isActive, type App, type LaunchConfig, type Profile, type StateEvent } from "../api";
 import ConsoleView from "./ConsoleView";
 import Settings from "./Settings";
+import AddConfigDialog from "./AddConfigDialog";
 
 interface Props {
   app: App;
   apps: App[];
-  profile?: Profile;
-  state?: StateEvent;
+  profiles: Profile[];
+  configId: string | null;
   states: Record<string, StateEvent>;
+  onSelectConfig: (id: string) => void;
   onSave: (a: App) => void;
-  onStart: () => void;
-  onStop: () => void;
-  onRestart: () => void;
-  onRemove: () => void;
+  onStart: (configId: string) => void;
+  onStop: (configId: string) => void;
+  onRestart: (configId: string) => void;
+  onStartAll: () => void;
+  onStopAll: () => void;
+  onAddConfig: (folder: string, profileId?: string) => void;
+  onRemoveConfig: (configId: string) => void;
+  onRemoveApp: () => void;
 }
 
 export default function AppView(p: Props) {
   const [tab, setTab] = useState<"console" | "settings">("console");
+  const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState(p.app);
 
   // Auto-save edits shortly after the last change; flush when leaving.
@@ -41,53 +48,95 @@ export default function AppView(p: Props) {
     [],
   );
 
-  const st = p.state?.state ?? "stopped";
+  const config: LaunchConfig | undefined = draft.configs.find((c) => c.id === p.configId) ?? draft.configs[0];
+  const stateOf = (id: string) => p.states[id]?.state ?? "stopped";
+  const appState = combinedState(draft.configs.map((c) => p.states[c.id]?.state));
+  const setConfig = (c: LaunchConfig) => setDraft({ ...draft, configs: draft.configs.map((x) => (x.id === c.id ? c : x)) });
+
+  const cs = config ? p.states[config.id] : undefined;
+  const st = cs?.state ?? "stopped";
   const active = isActive(st);
-  const label = st === "crashed" ? `crashed (exit ${p.state?.exitCode})` : st;
+  const label = st === "crashed" ? `crashed (exit ${cs?.exitCode})` : st;
+  const profile = config && p.profiles.find((x) => x.id === config.profileId);
 
   return (
     <div className="appview">
       <header className="app-header">
         <div>
           <h1>{draft.name}</h1>
-          <div className="sub">
-            <span className={`dot ${st}`} /> {label}
-            {p.state?.url && st !== "stopped" && (
-              <a href="#" onClick={(e) => { e.preventDefault(); void openUrl(p.state!.url!); }}>{p.state.url}</a>
-            )}
-          </div>
-        </div>
-        <div className="actions">
-          {p.state?.url && st === "running" && <button onClick={() => void openUrl(p.state!.url!)}>Open in browser</button>}
-          <button disabled={!active} onClick={p.onRestart}>Restart</button>
-          {active ? (
-            <button className="danger" disabled={st === "stopping"} onClick={p.onStop}>Stop</button>
-          ) : (
-            <button className="primary" onClick={p.onStart}>Run</button>
+          {config && (
+            <div className="sub">
+              <span className={`dot ${st}`} /> {config.name}: {label}
+              {cs?.url && st !== "stopped" && (
+                <a href="#" onClick={(e) => { e.preventDefault(); void openUrl(cs.url!); }}>{cs.url}</a>
+              )}
+            </div>
           )}
         </div>
+        {config && (
+          <div className="actions">
+            {cs?.url && st === "running" && <button onClick={() => void openUrl(cs.url!)}>Open in browser</button>}
+            <button disabled={!active} onClick={() => p.onRestart(config.id)}>Restart</button>
+            {active ? (
+              <button className="danger" disabled={st === "stopping"} onClick={() => p.onStop(config.id)}>Stop</button>
+            ) : (
+              <button className="primary" onClick={() => p.onStart(config.id)}>Run</button>
+            )}
+          </div>
+        )}
       </header>
+      <nav className="tabs config-tabs">
+        {draft.configs.map((c) => (
+          <button key={c.id} className={c.id === config?.id ? "active" : ""} onClick={() => p.onSelectConfig(c.id)}>
+            <span className={`dot ${stateOf(c.id)}`} /> {c.name}
+          </button>
+        ))}
+        <button title="Add launch configuration" onClick={() => setAdding(true)}>+</button>
+        <span className="grow" />
+        {draft.configs.length > 1 && (
+          <>
+            {isActive(appState) && <button onClick={p.onStopAll}>Stop all</button>}
+            <button className="go" onClick={p.onStartAll}>Run all</button>
+          </>
+        )}
+      </nav>
       <nav className="tabs">
         <button className={tab === "console" ? "active" : ""} onClick={() => setTab("console")}>Console</button>
         <button className={tab === "settings" ? "active" : ""} onClick={() => setTab("settings")}>Settings</button>
       </nav>
       <div className="tab-body">
-        {tab === "console" ? (
-          <ConsoleView appId={p.app.id} />
-        ) : p.profile ? (
+        {!config ? (
+          <p className="note">This app has no launch configurations. Use + to add one.</p>
+        ) : tab === "console" ? (
+          <ConsoleView appId={config.id} />
+        ) : profile ? (
           <Settings
             app={draft}
+            config={config}
             apps={p.apps}
-            profile={p.profile}
+            profile={profile}
             running={active}
             states={p.states}
-            onChange={setDraft}
-            onRemove={p.onRemove}
+            onApp={(patch) => setDraft({ ...draft, ...patch })}
+            onChange={setConfig}
+            onRemoveConfig={() => p.onRemoveConfig(config.id)}
+            onRemoveApp={p.onRemoveApp}
           />
         ) : (
-          <p className="note">Unknown profile “{draft.profileId}”.</p>
+          <p className="note">Unknown profile “{config.profileId}”.</p>
         )}
       </div>
+      {adding && (
+        <AddConfigDialog
+          app={draft}
+          profiles={p.profiles}
+          onCancel={() => setAdding(false)}
+          onAdd={(folder, profileId) => {
+            setAdding(false);
+            p.onAddConfig(folder, profileId);
+          }}
+        />
+      )}
     </div>
   );
 }

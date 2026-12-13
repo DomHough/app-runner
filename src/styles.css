@@ -80,3 +80,10 @@ small, .muted { color: var(--muted); }
 .modal h2 { margin-top: 0; }
 .checklist { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; padding: 8px; }
 .modal-actions { display: flex; gap: 8px; margin-top: 16px; }
+
+.app-block { margin-bottom: 4px; }
+.config-row { padding-left: 22px; }
+.config-tabs { align-items: center; }
+.config-tabs .dot { margin-right: 4px; }
+.config-tabs .go { color: var(--green); }
+.config-tabs .grow { flex: 1; }
