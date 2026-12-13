@@ -235,6 +235,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spring_profiles_come_from_the_configurations_own_subfolder() {
+        let root = tempfile::tempdir().unwrap();
+        let res = root.path().join("services/api/src/main/resources");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(res.join("application-dev.properties"), "").unwrap();
+        std::fs::write(root.path().join("application-ignored.yml"), "").unwrap();
+        let opts = resolve_options(&builtin()[0], &root.path().join("services/api"));
+        assert_eq!(opts["profiles"], vec!["dev"]);
+    }
+
+    #[test]
     fn detects_profiles_and_spring_options() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = builtin();

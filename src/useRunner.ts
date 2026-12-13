@@ -7,6 +7,7 @@ export function useRunner() {
   const [apps, setApps] = useState<App[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [compose, setCompose] = useState<Record<string, string>>({});
   const [states, setStates] = useState<Record<string, StateEvent>>({});
   const [error, setError] = useState<string | null>(null);
   const statesRef = useRef<Record<string, StateEvent>>({});
@@ -16,6 +17,7 @@ export function useRunner() {
     setApps(snap.config.apps);
     setGroups(snap.config.groups);
     setProfiles(snap.profiles);
+    setCompose(snap.compose ?? {});
     return snap;
   }, []);
 
@@ -62,5 +64,5 @@ export function useRunner() {
     }
   }, []);
 
-  return { apps, groups, profiles, states, error, setError, refresh, run, setApps };
+  return { compose, apps, groups, profiles, states, error, setError, refresh, run, setApps };
 }

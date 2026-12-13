@@ -3,6 +3,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { combinedState, isActive, type App, type LaunchConfig, type Profile, type StateEvent } from "../api";
 import ConsoleView from "./ConsoleView";
 import Settings from "./Settings";
+import ComposePanel from "./ComposePanel";
+import type { useDocker } from "../useDocker";
 import AddConfigDialog from "./AddConfigDialog";
 
 interface Props {
@@ -11,6 +13,9 @@ interface Props {
   profiles: Profile[];
   configId: string | null;
   states: Record<string, StateEvent>;
+  compose: Record<string, string>;
+  docker: ReturnType<typeof useDocker>;
+  onError: (msg: string) => void;
   onSelectConfig: (id: string) => void;
   onSave: (a: App) => void;
   onStart: (configId: string) => void;
@@ -88,7 +93,7 @@ export default function AppView(p: Props) {
       <nav className="tabs config-tabs">
         {draft.configs.map((c) => (
           <button key={c.id} className={c.id === config?.id ? "active" : ""} onClick={() => p.onSelectConfig(c.id)}>
-            <span className={`dot ${stateOf(c.id)}`} /> {c.name}
+            <span className={`dot ${stateOf(c.id)}`} /> {c.name}{p.compose[c.id] && <span className="badge" title={`Uses ${p.compose[c.id]}`}>docker</span>}
           </button>
         ))}
         <button title="Add launch configuration" onClick={() => setAdding(true)}>+</button>
@@ -100,6 +105,16 @@ export default function AppView(p: Props) {
           </>
         )}
       </nav>
+      {config && p.compose[config.id] && (
+        <ComposePanel
+          configId={config.id}
+          file={p.compose[config.id]}
+          dockerStatus={p.docker.status}
+          dockerStarting={p.docker.starting}
+          onStartDocker={p.docker.start}
+          onError={p.onError}
+        />
+      )}
       <nav className="tabs">
         <button className={tab === "console" ? "active" : ""} onClick={() => setTab("console")}>Console</button>
         <button className={tab === "settings" ? "active" : ""} onClick={() => setTab("settings")}>Settings</button>

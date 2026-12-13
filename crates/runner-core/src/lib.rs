@@ -3,6 +3,7 @@
 //! Kept free of any UI dependency so it can be unit-tested on its own.
 
 pub mod config;
+pub mod docker;
 pub mod launch;
 pub mod model;
 pub mod ports;

@@ -35,6 +35,19 @@ const theme = {
   brightWhite: "#ffffff",
 };
 
+/** Columns used when lines are not wrapped (matches the width of the app's pty). */
+export const NOWRAP_COLS = 1000;
+
+export type LogWrap = "wrap" | "nowrap";
+
+export function getLogWrap(): LogWrap {
+  return localStorage.getItem("logWrap") === "nowrap" ? "nowrap" : "wrap";
+}
+
+export function setLogWrap(mode: LogWrap) {
+  localStorage.setItem("logWrap", mode);
+}
+
 const consoles = new Map<string, Console>();
 
 /** One long-lived read-only terminal per app, so switching apps keeps scrollback. */

@@ -58,6 +58,15 @@ export interface Snapshot {
   config: { apps: App[]; groups: Group[] };
   profiles: Profile[];
   states: StateEvent[];
+  /** Launch configuration id -> compose file, relative to the app folder. */
+  compose: Record<string, string>;
+}
+
+export type DockerStatus = "running" | "stopped" | "missing";
+
+export interface ComposeInfo {
+  status: DockerStatus;
+  running: string[];
 }
 
 export const api = {
@@ -81,6 +90,11 @@ export const api = {
   stopApp: (id: string) => invoke<void>("stop_app", { id }),
   startGroup: (id: string) => invoke<void>("start_group", { id }),
   stopGroup: (id: string) => invoke<void>("stop_group", { id }),
+  dockerStatus: () => invoke<DockerStatus>("docker_status"),
+  startDocker: () => invoke<void>("start_docker"),
+  composeInfo: (id: string) => invoke<ComposeInfo>("compose_info", { id }),
+  composeUp: (id: string) => invoke<string>("compose_up", { id }),
+  composeStop: (id: string) => invoke<string>("compose_stop", { id }),
   getBuffer: (id: string) => invoke<string>("get_buffer", { id }),
 };
 
