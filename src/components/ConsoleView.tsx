@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { bufferLines, pick, type CopyKind } from "../logFilter";
 import { NOWRAP_COLS, getConsole, getLogWrap, setLogWrap, type LogWrap } from "../terminals";
 
 export default function ConsoleView({ appId }: { appId: string }) {
@@ -41,6 +42,19 @@ export default function ConsoleView({ appId }: { appId: string }) {
     };
   }, [appId, wrap]);
 
+  const [copied, setCopied] = useState("");
+  const copy = async (kind: CopyKind) => {
+    const lines = pick(bufferLines(getConsole(appId).term), kind);
+    if (!lines.length) return setCopied(`No ${kind} found`);
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopied(`Copied ${lines.length} line${lines.length === 1 ? "" : "s"}`);
+    } catch {
+      setCopied("Copy failed");
+    }
+    setTimeout(() => setCopied(""), 2500);
+  };
+
   const find = (back: boolean) => {
     const { search } = getConsole(appId);
     if (!query) return;
@@ -60,6 +74,10 @@ export default function ConsoleView({ appId }: { appId: string }) {
         <button onClick={() => find(true)} title="Previous match">↑</button>
         <button onClick={() => find(false)} title="Next match">↓</button>
         <span className="grow" />
+        {copied && <small>{copied}</small>}
+        <button onClick={() => void copy("all")} title="Copy the whole log">Copy all</button>
+        <button onClick={() => void copy("warnings")} title="Copy WARN lines">Copy warnings</button>
+        <button onClick={() => void copy("errors")} title="Copy errors and exceptions with their stack traces">Copy errors</button>
         <select
           title="Long log lines"
           value={wrap}
