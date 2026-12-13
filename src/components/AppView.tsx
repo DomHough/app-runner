@@ -5,6 +5,8 @@ import ConsoleView from "./ConsoleView";
 import Settings from "./Settings";
 import ComposePanel from "./ComposePanel";
 import type { useDocker } from "../useDocker";
+import GitStatus from "./GitStatus";
+import { useGit } from "../useGit";
 import AddConfigDialog from "./AddConfigDialog";
 
 interface Props {
@@ -32,6 +34,7 @@ export default function AppView(p: Props) {
   const [tab, setTab] = useState<"console" | "settings">("console");
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState(p.app);
+  const git = useGit(p.app.id);
 
   // Auto-save edits shortly after the last change; flush when leaving.
   const pending = useRef<App | null>(null);
@@ -69,6 +72,7 @@ export default function AppView(p: Props) {
       <header className="app-header">
         <div>
           <h1>{draft.name}</h1>
+          <div className="sub"><GitStatus info={git.info} busy={git.busy} appId={draft.id} running={isActive(appState)} onRefresh={git.refresh} onError={p.onError} /></div>
           {config && (
             <div className="sub">
               <span className={`dot ${st}`} /> {config.name}: {label}
