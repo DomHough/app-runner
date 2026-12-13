@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import ProfilePicker from "./ProfilePicker";
+import CommandPreview from "./CommandPreview";
 import { api, type App, type Field, type LaunchConfig, type Profile, type RunState, type StateEvent, type Target } from "../api";
 
 interface Props {
@@ -70,9 +72,12 @@ export default function Settings({ app, config, apps, profile, running, states, 
           value={val(f)}
           options={options[f.key] ?? []}
           onValue={(v) => set(f.key, v)}
+          onConfig={onChange}
           onTarget={(t) => onChange({ ...config, targets: { ...config.targets, [f.key]: t } })}
         />
       ))}
+
+      <CommandPreview app={app} config={config} />
 
       <EnvEditor env={config.extraEnv} onChange={(extraEnv) => onChange({ ...config, extraEnv })} />
 
@@ -94,10 +99,11 @@ interface FieldProps {
   value: unknown;
   options: string[];
   onValue: (v: unknown) => void;
+  onConfig: (c: LaunchConfig) => void;
   onTarget: (t: Target) => void;
 }
 
-function FieldEditor({ field: f, config, apps, states, running, value, options, onValue, onTarget }: FieldProps) {
+function FieldEditor({ field: f, config, apps, states, running, value, options, onValue, onConfig, onTarget }: FieldProps) {
   const active = (s?: RunState) => s === "starting" || s === "running" || s === "stopping";
   const [inUse, setInUse] = useState(false);
   const port = typeof value === "number" ? value : Number(value);
@@ -170,29 +176,11 @@ function FieldEditor({ field: f, config, apps, states, running, value, options, 
     );
   }
 
-  if (f.kind === "multiselect") {
-    const chosen = Array.isArray(value) ? (value as string[]) : [];
-    // keep profiles that are selected but no longer have a file, so they can be unselected
-    const all = [...options, ...chosen.filter((c) => !options.includes(c))];
+  if (f.kind === "multiselect" && f.key === "profiles") {
     return (
       <div className="field">
         <span>{f.label}</span>
-        <div className="chips">
-          {all.length === 0 && <small className="muted">No application-*.yml / .properties files found in this folder's src/main/resources</small>}
-          {all.map((o) => (
-            <button
-              key={o}
-              className={`chip ${chosen.includes(o) ? "on" : ""}`}
-              title={options.includes(o) ? undefined : "No application-" + o + " file found"}
-              onClick={() => onValue(chosen.includes(o) ? chosen.filter((x) => x !== o) : [...chosen, o])}
-            >
-              {o}
-            </button>
-          ))}
-        </div>
-        <small className="chip-hint">
-          {chosen.length ? `Active: ${chosen.join(", ")}` : "None selected: Spring uses its default profile"}
-        </small>
+        <ProfilePicker config={config} onChange={onConfig} />
       </div>
     );
   }

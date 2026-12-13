@@ -179,23 +179,79 @@ fn home() -> Option<PathBuf> {
 
 fn spring_profiles(dir: &Path) -> Vec<String> {
     let res = dir.join("src/main/resources");
-    let mut found: Vec<String> = std::fs::read_dir(res)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
+    let mut found = Vec::new();
+    for d in [res.clone(), res.join("config"), dir.join("config")] {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            let rest = name.strip_prefix("application-")?;
-            let stem = rest
-                .strip_suffix(".yml")
-                .or_else(|| rest.strip_suffix(".yaml"))
-                .or_else(|| rest.strip_suffix(".properties"))?;
-            Some(stem.to_string())
-        })
-        .collect();
+            if !name.starts_with("application") || !(name.ends_with(".yml") || name.ends_with(".yaml") || name.ends_with(".properties")) {
+                continue;
+            }
+            if let Some(stem) = name.strip_prefix("application-").and_then(|r| {
+                r.strip_suffix(".yml").or_else(|| r.strip_suffix(".yaml")).or_else(|| r.strip_suffix(".properties"))
+            }) {
+                found.push(stem.to_string());
+            }
+            if let Ok(text) = std::fs::read_to_string(e.path()) {
+                found.extend(profile_groups(&text, name.ends_with(".properties")));
+            }
+        }
+    }
     found.sort();
     found.dedup();
     found
+}
+
+/// Names declared as `spring.profiles.group.<name>` (properties) or under a
+/// `group:` key in yaml. A plain-text scan, so exotic yaml may be missed.
+fn profile_groups(text: &str, properties: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if properties {
+        for line in text.lines() {
+            if let Some(rest) = line.trim().strip_prefix("spring.profiles.group.") {
+                if let Some((name, _)) = rest.split_once(['=', ':']) {
+                    out.push(name.trim().to_string());
+                }
+            }
+        }
+        return out;
+    }
+    let mut group_indent: Option<usize> = None;
+    let mut child_indent: Option<usize> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let ind = line.len() - line.trim_start().len();
+        match group_indent {
+            None => {
+                if let Some(rest) = t.strip_prefix("spring.profiles.group.") {
+                    if let Some((n, _)) = rest.split_once(':') {
+                        out.push(n.trim().to_string());
+                    }
+                } else if t == "group:" {
+                    group_indent = Some(ind);
+                }
+            }
+            Some(g) => {
+                if ind <= g {
+                    group_indent = None;
+                    child_indent = None;
+                    if t == "group:" {
+                        group_indent = Some(ind);
+                    }
+                    continue;
+                }
+                let c = *child_indent.get_or_insert(ind);
+                if ind == c && !t.starts_with('-') {
+                    if let Some((n, _)) = t.split_once(':') {
+                        out.push(n.trim().trim_matches(['"', '\'']).to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn jdks() -> Vec<String> {
@@ -243,6 +299,21 @@ mod tests {
         std::fs::write(root.path().join("application-ignored.yml"), "").unwrap();
         let opts = resolve_options(&builtin()[0], &root.path().join("services/api"));
         assert_eq!(opts["profiles"], vec!["dev"]);
+    }
+
+    #[test]
+    fn spring_profile_groups_are_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let res = root.path().join("src/main/resources");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(
+            res.join("application.yml"),
+            "spring:\n  profiles:\n    group:\n      prodlike:\n        - prod\n        - metrics\n      qa: [a, b]\nserver:\n  port: 1\n",
+        )
+        .unwrap();
+        std::fs::write(res.join("application-local.properties"), "spring.profiles.group.mine=local,dev\n").unwrap();
+        let opts = resolve_options(&builtin()[0], root.path());
+        assert_eq!(opts["profiles"], vec!["local", "mine", "prodlike", "qa"]);
     }
 
     #[test]

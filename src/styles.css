@@ -115,3 +115,17 @@ small, .muted { color: var(--muted); }
 .link-btn:hover:not(:disabled) { color: var(--text); }
 .git-select { font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 1px 4px; max-width: 220px; }
 .git-pull { font-size: 12px; padding: 0 8px; }
+
+.pp { position: relative; display: inline-block; }
+.pp-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.pp-pop { position: absolute; z-index: 20; top: 100%; left: 0; margin-top: 4px; width: 280px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.4); }
+.actions .pp-pop { left: auto; right: 0; }
+.pp-list { max-height: 200px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.pp-item { display: flex; gap: 8px; align-items: center; padding: 2px 4px; cursor: pointer; }
+.pp-item:hover { background: rgba(255,255,255,.06); }
+.pp-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.pp-presets .chip { display: inline-flex; gap: 4px; padding: 0 6px; }
+.pp-foot { display: flex; justify-content: space-between; }
+button.link { background: none; border: none; padding: 0; color: inherit; cursor: pointer; }
+.cmd { margin: 0; padding: 6px 8px; background: rgba(0,0,0,.25); border: 1px solid var(--border); border-radius: 4px; white-space: pre-wrap; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 12px; user-select: text; }
+.env-lines { color: var(--muted); }
