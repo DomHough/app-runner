@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use runner_core::config;
+use runner_core::docker::{self, DockerStatus};
 use runner_core::launch::{self, LaunchSpec};
 use runner_core::model::{App, Config, Group, LaunchConfig, Profile};
 use runner_core::ports;
@@ -86,6 +87,8 @@ struct Snapshot {
     config: Config,
     profiles: Vec<Profile>,
     states: Vec<StateEvent>,
+    /// Launch configuration id -> compose file (path relative to the app folder).
+    compose: BTreeMap<String, String>,
 }
 
 #[tauri::command]
@@ -94,7 +97,72 @@ fn get_state(ctx: State<Ctx>) -> Snapshot {
         config: ctx.config.lock().unwrap().clone(),
         profiles: ctx.profiles.clone(),
         states: ctx.manager.all_states(),
+        compose: compose_overview(&ctx.config.lock().unwrap()),
     }
+}
+
+fn compose_overview(cfg: &Config) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for app in &cfg.apps {
+        let root = PathBuf::from(&app.path);
+        for lc in &app.configs {
+            if let Some(f) = docker::find_compose(&root, &lc.dir(&app.path)) {
+                let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+                out.insert(lc.id.clone(), rel);
+            }
+        }
+    }
+    out
+}
+
+fn compose_file(ctx: &Ctx, id: &str) -> Res<PathBuf> {
+    let cfg = ctx.config.lock().unwrap();
+    let (app, lc) = find_config(&cfg, id).ok_or("unknown launch configuration")?;
+    docker::find_compose(&PathBuf::from(&app.path), &lc.dir(&app.path)).ok_or_else(|| "no compose file found".to_string())
+}
+
+#[derive(Serialize)]
+struct ComposeInfo {
+    status: DockerStatus,
+    running: Vec<String>,
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)
+}
+
+#[tauri::command]
+async fn docker_status() -> Res<DockerStatus> {
+    blocking(docker::status).await
+}
+
+/// Launches Docker Desktop; the UI polls `docker_status` until it answers.
+#[tauri::command]
+async fn start_docker() -> Res<()> {
+    blocking(docker::start_desktop).await?.map_err(err)
+}
+
+#[tauri::command]
+async fn compose_info(ctx: State<'_, Ctx>, id: String) -> Res<ComposeInfo> {
+    let file = compose_file(&ctx, &id)?;
+    blocking(move || {
+        let status = docker::status();
+        let running = if status == DockerStatus::Running { docker::running_services(&file) } else { vec![] };
+        ComposeInfo { status, running }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn compose_up(ctx: State<'_, Ctx>, id: String) -> Res<String> {
+    let file = compose_file(&ctx, &id)?;
+    blocking(move || docker::up(&file)).await?.map_err(err)
+}
+
+#[tauri::command]
+async fn compose_stop(ctx: State<'_, Ctx>, id: String) -> Res<String> {
+    let file = compose_file(&ctx, &id)?;
+    blocking(move || docker::stop(&file)).await?.map_err(err)
 }
 
 /// Registers a project folder as one app, with a launch configuration for
@@ -324,7 +392,7 @@ fn main() {
             get_state, add_app, add_config, save_app, remove_app, remove_config, save_group, remove_group,
             config_options, port_is_free, free_port, start_config, stop_config, restart_config, start_app,
             stop_app, start_group, stop_group,
-            get_buffer
+            get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop
         ])
         .run(tauri::generate_context!())
         .expect("error while running App Runner");

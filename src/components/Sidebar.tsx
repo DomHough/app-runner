@@ -5,6 +5,7 @@ interface Props {
   groups: Group[];
   profiles: Profile[];
   states: Record<string, StateEvent>;
+  compose: Record<string, string>;
   selectedConfigId: string | null;
   onSelect: (appId: string, configId: string | null) => void;
   onAdd: () => void;
@@ -65,6 +66,7 @@ export default function Sidebar(p: Props) {
                     <span className={`dot ${st}`} title={st} />
                     <span className="row-name">
                       {c.name} <small>{profileName(c.profileId)}{c.folder ? ` · ${c.folder}` : ""}</small>
+                      {p.compose[c.id] && <span className="badge" title={`Uses ${p.compose[c.id]}`}>docker</span>}
                     </span>
                     {isActive(st) ? (
                       <button title="Stop" onClick={(e) => { e.stopPropagation(); p.onStopConfig(c.id); }}>■</button>

@@ -11,6 +11,9 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Terminal width given to launched apps. Wide on purpose: the log view wraps
+/// (or scrolls) lines itself, so the pty must not break them first.
+const LOG_COLS: u16 = 1000;
 const BUFFER_CAP: usize = 2_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -180,7 +183,7 @@ impl Manager {
         let ready = spec.ready_pattern.as_deref().map(Regex::new).transpose()?;
         let url_re = spec.url_pattern.as_deref().map(Regex::new).transpose()?;
 
-        let pair = native_pty_system().openpty(PtySize { rows: 50, cols: 200, pixel_width: 0, pixel_height: 0 })?;
+        let pair = native_pty_system().openpty(PtySize { rows: 50, cols: LOG_COLS, pixel_width: 0, pixel_height: 0 })?;
         let mut cmd = CommandBuilder::new(&spec.program);
         cmd.args(&spec.args);
         cmd.cwd(&spec.cwd);
@@ -494,7 +497,7 @@ mod tests {
 mod windows_tests {
     use super::*;
     use crate::launch;
-    use crate::model::App;
+    use crate::model::{App, LaunchConfig};
     use crate::profiles::{builtin, SPRING_BOOT};
 
     struct Ignore;
@@ -511,18 +514,25 @@ mod windows_tests {
         let dir = root.path().join("my app");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("mvnw.cmd"), "@echo wrapper-ran\r\n").unwrap();
-        let app = App {
+        let cfg = LaunchConfig {
             id: "t".into(),
             name: "t".into(),
-            path: dir.to_string_lossy().to_string(),
+            folder: String::new(),
             profile_id: SPRING_BOOT.into(),
             values: [("jvmArgs".to_string(), "-Da=1 -Db=2".into())].into(),
             targets: Default::default(),
             extra_env: Default::default(),
         };
+        let app = App {
+            id: "t".into(),
+            name: "t".into(),
+            path: dir.to_string_lossy().to_string(),
+            configs: vec![cfg.clone()],
+            wait_for_ready: true,
+        };
         let profile = builtin().into_iter().find(|p| p.id == SPRING_BOOT).unwrap();
         let m = Manager::new(Arc::new(Ignore));
-        m.start(&launch::build(&app, &profile, true).unwrap()).unwrap();
+        m.start(&launch::build(&app, &cfg, &profile, true).unwrap()).unwrap();
         let done = m.wait_stopped("t", Duration::from_secs(20));
         let out = m.buffer("t");
         m.stop_all();

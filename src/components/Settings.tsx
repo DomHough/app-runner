@@ -172,21 +172,27 @@ function FieldEditor({ field: f, config, apps, states, running, value, options, 
 
   if (f.kind === "multiselect") {
     const chosen = Array.isArray(value) ? (value as string[]) : [];
+    // keep profiles that are selected but no longer have a file, so they can be unselected
+    const all = [...options, ...chosen.filter((c) => !options.includes(c))];
     return (
       <div className="field">
         <span>{f.label}</span>
         <div className="chips">
-          {options.length === 0 && <small className="muted">None found in src/main/resources</small>}
-          {options.map((o) => (
+          {all.length === 0 && <small className="muted">No application-*.yml / .properties files found in this folder's src/main/resources</small>}
+          {all.map((o) => (
             <button
               key={o}
               className={`chip ${chosen.includes(o) ? "on" : ""}`}
+              title={options.includes(o) ? undefined : "No application-" + o + " file found"}
               onClick={() => onValue(chosen.includes(o) ? chosen.filter((x) => x !== o) : [...chosen, o])}
             >
               {o}
             </button>
           ))}
         </div>
+        <small className="chip-hint">
+          {chosen.length ? `Active: ${chosen.join(", ")}` : "None selected: Spring uses its default profile"}
+        </small>
       </div>
     );
   }

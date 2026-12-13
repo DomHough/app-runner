@@ -2,6 +2,8 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type App as AppModel, type Group } from "./api";
 import { useRunner } from "./useRunner";
+import { useDocker } from "./useDocker";
+import Topbar from "./components/Topbar";
 import { disposeConsole } from "./terminals";
 import Sidebar from "./components/Sidebar";
 import AppView from "./components/AppView";
@@ -9,6 +11,7 @@ import GroupDialog from "./components/GroupDialog";
 
 export default function App() {
   const r = useRunner();
+  const docker = useDocker(r.setError);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedConfig, setSelectedConfig] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
@@ -56,12 +59,15 @@ export default function App() {
     setEditingGroup({ id: `group-${Date.now().toString(36)}`, name: "", configIds: [], waitForReady: true });
 
   return (
+    <div className="shell">
+    <Topbar status={docker.status} starting={docker.starting} onStart={docker.start} />
     <div className="layout">
       <Sidebar
         apps={r.apps}
         groups={r.groups}
         profiles={r.profiles}
         states={r.states}
+        compose={r.compose}
         selectedConfigId={configId}
         onSelect={select}
         onAdd={addApp}
@@ -89,6 +95,9 @@ export default function App() {
             profiles={r.profiles}
             configId={configId}
             states={r.states}
+            compose={r.compose}
+            docker={docker}
+            onError={r.setError}
             onSelectConfig={setSelectedConfig}
             onSave={(a) => r.run(async () => {
               r.setApps((list) => list.map((x) => (x.id === a.id ? a : x)));
@@ -129,6 +138,7 @@ export default function App() {
           })}
         />
       )}
+    </div>
     </div>
   );
 }

@@ -87,3 +87,20 @@ small, .muted { color: var(--muted); }
 .config-tabs .dot { margin-right: 4px; }
 .config-tabs .go { color: var(--green); }
 .config-tabs .grow { flex: 1; }
+
+.console-host.nowrap { overflow-x: auto; overflow-y: hidden; }
+.console-host.nowrap .term-host { width: max-content; min-width: 100%; }
+.console-bar select { padding: 3px 6px; }
+
+.shell { display: flex; flex-direction: column; height: 100%; }
+.shell > .layout { flex: 1; min-height: 0; height: auto; }
+.topbar { display: flex; align-items: center; gap: 10px; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.topbar .brand { font-weight: 600; }
+.docker-status { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.docker-status button { padding: 1px 8px; font-size: 12px; }
+
+.compose-bar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--border); color: var(--muted); }
+.compose-bar code { color: var(--text); }
+.compose-bar button { padding: 1px 8px; font-size: 12px; }
+.badge { font-size: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; color: var(--muted); }
+.chip-hint { margin-top: 4px; }
