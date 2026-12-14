@@ -46,6 +46,10 @@ pub struct Progress {
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn progress(dir: &Path) -> Progress {
+    progress_with(dir, STARTED.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+fn progress_with(dir: &Path, started: bool) -> Progress {
     let phase = std::fs::read_to_string(dir.join("update.status")).map(|s| s.trim().to_string()).unwrap_or_default();
     // The build tools write in the console code page, not necessarily UTF-8: decode leniently.
     let bytes = std::fs::read(dir.join("update.log")).unwrap_or_default();
@@ -61,7 +65,7 @@ pub fn progress(dir: &Path) -> Progress {
         }
         log = log[cut..].to_string();
     }
-    if !STARTED.load(std::sync::atomic::Ordering::SeqCst) && matches!(phase.as_str(), "building" | "ready") {
+    if !started && matches!(phase.as_str(), "building" | "ready") {
         return Progress { phase: "idle".into(), log: String::new() };
     }
     // A leftover "building" with no helper is indistinguishable here, so the UI only polls after starting.
@@ -160,8 +164,10 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("update.status"), "building").unwrap();
         std::fs::write(d.join("update.log"), b"line one\n\xe2\x94 bad byte \xff\nline three").unwrap();
-        let p = progress(&d);
+        let p = progress_with(&d, true);
         assert_eq!(p.phase, "building");
+        // a "building" left by an earlier launcher process is stale
+        assert_eq!(progress_with(&d, false).phase, "idle");
         assert!(p.log.contains("line one") && p.log.contains("line three"));
         std::fs::remove_dir_all(&d).ok();
     }
