@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, type UpdateProgress } from "../api";
 
 export default function UpdateDialog({ onClose }: { onClose: () => void }) {
@@ -34,7 +35,7 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
   const phase = p?.phase;
   const busy = phase === "building" || phase === "installing";
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
       <div className="modal" style={{ width: 620 }} onClick={(e) => e.stopPropagation()}>
         <h2>Update App Runner</h2>
@@ -61,6 +62,7 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
           {!busy && <button onClick={onClose}>{phase === "ready" ? "Later" : "Close"}</button>}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
