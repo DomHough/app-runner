@@ -113,9 +113,51 @@ export function getConsole(id: string): Console {
       };
       window.addEventListener("mouseup", up, true);
     });
+    limitSelectionToText(term);
     term.onSelectionChange(() => flushPending(con));
   }
   return c;
+}
+
+/**
+ * Keep a selection inside text that was actually printed, like a text input: dragging into the
+ * blank area below the last line or past the end of a line must not highlight empty cells, and
+ * select-all must not cover the empty viewport. `keepCursorRow` (interactive shells) counts the
+ * cursor's row and column as content, so the prompt line stays selectable.
+ */
+export function limitSelectionToText(term: Terminal, keepCursorRow = false): void {
+  let busy = false;
+  term.onSelectionChange(() => {
+    if (busy) return;
+    const pos = term.getSelectionPosition();
+    if (!pos) return;
+    const buf = term.buffer.active;
+    const cur = keepCursorRow ? { x: buf.cursorX, y: buf.baseY + buf.cursorY } : null;
+    const len = (y: number) => {
+      const n = buf.getLine(y)?.translateToString(true).length ?? 0;
+      return cur && y === cur.y ? Math.max(n, cur.x) : n;
+    };
+    let last = buf.length - 1;
+    while (last >= 0 && len(last) === 0) last--;
+    if (cur && cur.y > last) last = cur.y;
+
+    let { x: sx, y: sy } = pos.start;
+    let { x: ex, y: ey } = pos.end; // end is exclusive
+    if (sy > ey || (sy === ey && sx > ex)) [sx, sy, ex, ey] = [ex, ey, sx, sy];
+    // a start past the end of its line begins on the next line
+    if (sx >= len(sy) && sy < ey) { sy++; sx = 0; }
+    if (ey > last) { ey = last; ex = len(last); }
+    if (ex > len(ey)) ex = len(ey);
+    const same = sx === pos.start.x && sy === pos.start.y && ex === pos.end.x && ey === pos.end.y;
+    if (same) return;
+    busy = true;
+    try {
+      if (sy > ey || (sy === ey && sx >= ex)) term.clearSelection();
+      else term.select(sx, sy, (ey - sy) * term.cols + ex - sx);
+    } finally {
+      busy = false;
+    }
+  });
 }
 
 function flushPending(c: Console) {

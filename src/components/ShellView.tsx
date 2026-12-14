@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import { termTheme } from "../terminals";
+import { limitSelectionToText, termTheme } from "../terminals";
 import "@xterm/xterm/css/xterm.css";
 
 /**
@@ -27,6 +27,7 @@ export default function ShellView({ appId, configId, onClose }: { appId: string;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);
+    limitSelectionToText(term, true);
     let sid: string | null = null;
     let disposed = false;
     const unlisten: Array<() => void> = [];
