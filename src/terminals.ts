@@ -120,62 +120,24 @@ export function getConsole(id: string): Console {
 }
 
 /**
- * Keep a selection inside text that was actually printed, like a text input: dragging into the
- * blank area below the last line or past the end of a line must not highlight empty cells, and
- * select-all must not cover the empty viewport. `keepCursorRow` (interactive shells) counts the
- * cursor's row and column as content, so the prompt line stays selectable.
+ * Keep a selection inside text that was actually printed, like a text input: after a drag ends (or
+ * select-all) the selection is trimmed so it never covers the blank area below the last line or past
+ * a line's end. Nothing is touched while the mouse button is down, so dragging stays native and live.
+ * `keepCursorRow` (interactive shells) counts the cursor's row and column as content.
  */
 export function limitSelectionToText(term: Terminal, keepCursorRow = false): void {
-  // xterm paints whole rows (and the blank area to the right of a line's text) for a selection, and
-  // only trims it after the drag ends. Hide its own highlight and paint one that follows the text.
-  term.options.theme = {
-    ...term.options.theme,
-    selectionBackground: "rgba(0,0,0,0)",
-    selectionInactiveBackground: "rgba(0,0,0,0)",
-  };
   let busy = false;
-  let marks: Array<{ dispose(): void }> = [];
-  let range: { sx: number; sy: number; ex: number; ey: number } | null = null;
+  let down = false;
 
-  const lens = () => {
+  const clamp = () => {
+    const pos = term.getSelectionPosition();
+    if (!pos) return;
     const buf = term.buffer.active;
     const cur = keepCursorRow ? { x: buf.cursorX, y: buf.baseY + buf.cursorY } : null;
     const len = (y: number) => {
       const n = buf.getLine(y)?.translateToString(true).length ?? 0;
       return cur && y === cur.y ? Math.max(n, cur.x) : n;
     };
-    return { buf, cur, len };
-  };
-
-  const paint = () => {
-    marks.forEach((m) => m.dispose());
-    marks = [];
-    if (!range) return;
-    const { buf, len } = lens();
-    const { sx, sy, ex, ey } = range;
-    const from = Math.max(sy, buf.viewportY);
-    const to = Math.min(ey, buf.viewportY + term.rows - 1);
-    for (let y = from; y <= to; y++) {
-      const xs = y === sy ? sx : 0;
-      const xe = y === ey ? ex : Math.max(len(y), 0);
-      if (xe <= xs) continue;
-      const marker = term.registerMarker(y - (buf.baseY + buf.cursorY));
-      if (!marker) continue;
-      const deco = term.registerDecoration({ marker, x: xs, width: xe - xs, backgroundColor: "#3b5a99" });
-      marks.push(marker);
-      if (deco) marks.push(deco);
-    }
-  };
-
-  term.onSelectionChange(() => {
-    if (busy) return;
-    const pos = term.getSelectionPosition();
-    if (!pos) {
-      range = null;
-      paint();
-      return;
-    }
-    const { cur, len, buf } = lens();
     let last = buf.length - 1;
     while (last >= 0 && len(last) === 0) last--;
     if (cur && cur.y > last) last = cur.y;
@@ -187,21 +149,29 @@ export function limitSelectionToText(term: Terminal, keepCursorRow = false): voi
     if (sx >= len(sy) && sy < ey) { sy++; sx = 0; }
     if (ey > last) { ey = last; ex = len(last); }
     if (ex > len(ey)) ex = len(ey);
-    const same = sx === pos.start.x && sy === pos.start.y && ex === pos.end.x && ey === pos.end.y;
-    if (!same) {
-      busy = true;
-      try {
-        if (sy > ey || (sy === ey && sx >= ex)) term.clearSelection();
-        else term.select(sx, sy, (ey - sy) * term.cols + ex - sx);
-      } finally {
-        busy = false;
-      }
+    if (sx === pos.start.x && sy === pos.start.y && ex === pos.end.x && ey === pos.end.y) return;
+    busy = true;
+    try {
+      if (sy > ey || (sy === ey && sx >= ex)) term.clearSelection();
+      else term.select(sx, sy, (ey - sy) * term.cols + ex - sx);
+    } finally {
+      busy = false;
     }
-    range = term.hasSelection() ? { sx, sy, ex, ey } : null;
-    paint();
+  };
+
+  term.element?.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    down = true;
+    const up = () => {
+      down = false;
+      window.removeEventListener("mouseup", up, true);
+      setTimeout(clamp, 0); // after xterm has finished its own mouseup handling
+    };
+    window.addEventListener("mouseup", up, true);
   });
-  term.onScroll(paint);
-  term.onResize(paint);
+  term.onSelectionChange(() => {
+    if (!down && !busy) clamp(); // select-all, keyboard or programmatic selections
+  });
 }
 
 function flushPending(c: Console) {
