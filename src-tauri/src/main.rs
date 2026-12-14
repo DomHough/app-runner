@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
+
 use runner_core::config;
 use runner_core::docker::{self, DockerStatus};
 use runner_core::git::{self, GitInfo};
@@ -160,6 +162,32 @@ async fn docker_status() -> Res<DockerStatus> {
 #[tauri::command]
 async fn start_docker() -> Res<()> {
     blocking(docker::start_desktop).await?.map_err(err)
+}
+
+/// Compares the commit this launcher was built from with master on origin.
+#[tauri::command]
+async fn update_check() -> Res<update::UpdateInfo> {
+    blocking(update::check).await
+}
+
+#[tauri::command]
+fn update_start(ctx: State<Ctx>) -> Res<()> {
+    update::start(&ctx.dir)
+}
+
+#[tauri::command]
+fn update_progress(ctx: State<Ctx>) -> update::Progress {
+    update::progress(&ctx.dir)
+}
+
+/// Stops everything and exits so the (already built) update can install itself.
+#[tauri::command]
+fn update_restart(app: AppHandle) {
+    std::thread::spawn(move || {
+        app.state::<Ctx>().shells.close_all();
+        app.state::<Ctx>().manager.stop_all();
+        app.exit(0);
+    });
 }
 
 /// Branch and upstream comparison for an app folder. Runs off the UI thread;
@@ -511,6 +539,7 @@ fn main() {
             stop_app, start_group, stop_group,
             get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop,
             git_status, git_branches, git_checkout, git_pull,
+            update_check, update_start, update_progress, update_restart,
             open_shell, write_shell, resize_shell, close_shell
         ])
         .run(tauri::generate_context!())
