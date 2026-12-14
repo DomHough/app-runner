@@ -107,6 +107,23 @@ export interface ComposeInfo {
   running: string[];
 }
 
+export type PortConflict =
+  | { type: "duplicate"; with: string[] }
+  | { type: "inUse"; pid: number; process: string }
+  | { type: "different"; actual: number[] };
+
+export interface PortRow {
+  id: string;
+  app: string;
+  name: string;
+  kind: "app" | "docker";
+  port: number | null;
+  source: string | null;
+  running: boolean;
+  actual: number[];
+  conflicts: PortConflict[];
+}
+
 export interface CommandPreview {
   command: string;
   cwd: string;
@@ -126,6 +143,7 @@ export const api = {
   configOptions: (id: string) => invoke<Record<string, string[]>>("config_options", { id }),
   previewCommand: (appPath: string, config: LaunchConfig) =>
     invoke<CommandPreview>("preview_command", { appPath, config }),
+  portsOverview: () => invoke<PortRow[]>("ports_overview"),
   portIsFree: (port: number) => invoke<boolean>("port_is_free", { port }),
   freePort: (start: number) => invoke<number | null>("free_port", { start }),
   startConfig: (id: string) => invoke<void>("start_config", { id }),

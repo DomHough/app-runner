@@ -9,6 +9,7 @@ pub mod host;
 pub mod job;
 pub mod launch;
 pub mod model;
+pub mod portmap;
 pub mod ports;
 pub mod shell;
 pub mod process;

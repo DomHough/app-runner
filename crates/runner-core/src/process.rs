@@ -102,6 +102,10 @@ pub trait Runner: Send + Sync {
     fn restart(&self, spec: &LaunchSpec) -> Result<()>;
     fn stop_all(&self);
     fn start_many(&self, specs: Vec<LaunchSpec>, wait_for_ready: bool);
+    /// Root process id of a running launch, when this runner knows it.
+    fn pid(&self, _id: &str) -> Option<u32> {
+        None
+    }
 }
 
 impl Runner for Manager {
@@ -114,6 +118,7 @@ impl Runner for Manager {
     fn restart(&self, spec: &LaunchSpec) -> Result<()> { Manager::restart(self, spec) }
     fn stop_all(&self) { Manager::stop_all(self) }
     fn start_many(&self, specs: Vec<LaunchSpec>, wait_for_ready: bool) { Manager::start_many(self, specs, wait_for_ready) }
+    fn pid(&self, id: &str) -> Option<u32> { self.inner.lock().unwrap().runs.get(id).and_then(|r| r.pid) }
 }
 
 pub fn strip_ansi(s: &str) -> String {

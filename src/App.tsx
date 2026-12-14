@@ -7,6 +7,8 @@ import Topbar from "./components/Topbar";
 import { disposeConsole } from "./terminals";
 import Sidebar from "./components/Sidebar";
 import AppView from "./components/AppView";
+import PortsView from "./components/PortsView";
+import { usePorts } from "./usePorts";
 import GroupDialog from "./components/GroupDialog";
 
 export default function App() {
@@ -14,11 +16,14 @@ export default function App() {
   const docker = useDocker(r.setError);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedConfig, setSelectedConfig] = useState<string | null>(null);
+  const [view, setView] = useState<"apps" | "ports">("apps");
+  const ports = usePorts(r.states, r.apps);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
 
   const app = r.apps.find((a) => a.id === selected) ?? r.apps[0] ?? null;
   const configId = app?.configs.find((c) => c.id === selectedConfig)?.id ?? app?.configs[0]?.id ?? null;
   const select = (appId: string, cfgId: string | null) => {
+    setView("apps");
     setSelected(appId);
     setSelectedConfig(cfgId);
   };
@@ -60,7 +65,7 @@ export default function App() {
 
   return (
     <div className="shell">
-    <Topbar status={docker.status} starting={docker.starting} onStart={docker.start} />
+    <Topbar view={view} onView={setView} conflicts={ports.conflicts} status={docker.status} starting={docker.starting} onStart={docker.start} />
     <div className="layout">
       <Sidebar
         apps={r.apps}
@@ -87,7 +92,9 @@ export default function App() {
             <button onClick={() => r.setError(null)}>Dismiss</button>
           </div>
         )}
-        {app ? (
+        {view === "ports" ? (
+          <PortsView rows={ports.rows} loading={ports.loading} onRefresh={ports.refresh} />
+        ) : app ? (
           <AppView
             key={`${app.id}:${app.configs.map((c) => c.id).join(",")}`}
             app={app}
