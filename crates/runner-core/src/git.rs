@@ -203,6 +203,19 @@ fn failure(out: Out, what: &str) -> String {
     }
 }
 
+/// Commit sha that `branch` points to on the `origin` remote (one `ls-remote`, no local fetch).
+pub fn remote_head(dir: &Path, branch: &str) -> Result<String, String> {
+    let r = format!("refs/heads/{branch}");
+    match git(dir, &["ls-remote", "origin", &r], Duration::from_secs(20)) {
+        Out::Done { ok: true, stdout, .. } => stdout
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+            .ok_or_else(|| format!("origin has no branch {branch}")),
+        o => Err(failure(o, "ls-remote")),
+    }
+}
+
 /// Switches branch. A remote-only name like `origin/feature` creates a tracking branch.
 /// Refuses when there are uncommitted changes to tracked files.
 pub fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
@@ -322,6 +335,8 @@ mod tests {
         assert!(pull_ff(&b).is_err());
         run(&b, &["reset", "-q", "--hard", "origin/main"]);
         assert!(pull_ff(&b).is_ok());
+        assert_eq!(remote_head(&b, "main").unwrap(), ok_text(&a, &["rev-parse", "HEAD"]).unwrap());
+        assert!(remote_head(&b, "nope").is_err());
 
         // Branch listing and switching, incl. creating a tracking branch.
         run(&a, &["checkout", "-q", "-b", "feat"]);

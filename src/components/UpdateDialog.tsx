@@ -1,0 +1,60 @@
+import { useEffect, useRef, useState } from "react";
+import { api, type UpdateProgress } from "../api";
+
+export default function UpdateDialog({ onClose }: { onClose: () => void }) {
+  const [p, setP] = useState<UpdateProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const logRef = useRef<HTMLPreElement>(null);
+  const started = p !== null;
+
+  useEffect(() => {
+    if (!started) return;
+    const t = setInterval(() => api.updateProgress().then(setP).catch(() => {}), 1000);
+    return () => clearInterval(t);
+  }, [started]);
+  useEffect(() => {
+    logRef.current?.scrollTo(0, logRef.current.scrollHeight);
+  }, [p?.log]);
+
+  const start = async () => {
+    setError(null);
+    try {
+      await api.updateStart();
+      setP({ phase: "building", log: "" });
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const phase = p?.phase;
+  const busy = phase === "building" || phase === "installing";
+
+  return (
+    <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
+      <div className="modal" style={{ width: 620 }} onClick={(e) => e.stopPropagation()}>
+        <h2>Update App Runner</h2>
+        {!started && (
+          <>
+            <p>
+              This pulls the latest <code>master</code>, builds it, then reinstalls and restarts the launcher. The
+              build runs in the background and the current version keeps working; if it fails nothing changes.
+            </p>
+            <p><strong>Restarting stops all running apps</strong>, as closing the launcher always does.</p>
+          </>
+        )}
+        {phase === "building" && <p>Building… this can take a few minutes.</p>}
+        {phase === "ready" && <p>Build finished. Restart to install it. Running apps will be stopped.</p>}
+        {phase === "installing" && <p>Installing; the launcher reopens automatically.</p>}
+        {phase === "failed" && <p className="error">The update failed. The current version is unchanged.</p>}
+        {error && <p className="error">{error}</p>}
+        {started && <pre ref={logRef} className="update-log">{p.log || "Starting…"}</pre>}
+        <div className="modal-actions">
+          {!started && <button className="primary" onClick={start}>Build update</button>}
+          {phase === "ready" && <button className="primary" onClick={() => api.updateRestart()}>Stop apps and restart</button>}
+          {phase === "failed" && <button onClick={start}>Retry</button>}
+          <span className="grow" />
+          {!busy && <button onClick={onClose}>{phase === "ready" ? "Later" : "Close"}</button>}
+        </div>
+      </div>
+    </div>
+  );
+}

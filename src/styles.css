@@ -136,3 +136,5 @@ button.link { background: none; border: none; padding: 0; color: inherit; cursor
 .env-lines { color: var(--muted); }
 .shell-pane { flex: 1; min-height: 0; flex-direction: column; }
 .console-bar .error { color: #f0524f; }
+.update-log { background: #0b0d10; border: 1px solid var(--border); border-radius: 6px; padding: 8px; height: 240px; overflow: auto; font: 11px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; margin: 8px 0 0; }
+.modal .error { color: #f0524f; }

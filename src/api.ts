@@ -81,6 +81,18 @@ export interface GitBranches {
   remote: string[];
 }
 
+export interface UpdateInfo {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  error: string | null;
+}
+
+export interface UpdateProgress {
+  phase: "idle" | "building" | "ready" | "installing" | "failed" | "done";
+  log: string;
+}
+
 export interface ComposeInfo {
   status: DockerStatus;
   running: string[];
@@ -121,6 +133,10 @@ export const api = {
   gitBranches: (id: string) => invoke<GitBranches>("git_branches", { id }),
   gitCheckout: (id: string, branch: string) => invoke<void>("git_checkout", { id, branch }),
   gitPull: (id: string) => invoke<string>("git_pull", { id }),
+  updateCheck: () => invoke<UpdateInfo>("update_check"),
+  updateStart: () => invoke<void>("update_start"),
+  updateProgress: () => invoke<UpdateProgress>("update_progress"),
+  updateRestart: () => invoke<void>("update_restart"),
   composeInfo: (id: string) => invoke<ComposeInfo>("compose_info", { id }),
   composeUp: (id: string) => invoke<string>("compose_up", { id }),
   composeStop: (id: string) => invoke<string>("compose_stop", { id }),
