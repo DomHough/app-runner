@@ -5,7 +5,7 @@ interface Props {
   info: GitInfo | null;
   busy: boolean;
   appId: string;
-  /** Any of the app's configurations is running: switching/pulling is blocked. */
+  /** Any of the app's configurations is running: switching branches is blocked; pulling is allowed (hot reload picks changes up). */
   running: boolean;
   onRefresh: () => void;
   onError: (msg: string) => void;
@@ -91,14 +91,16 @@ export default function GitStatus({ info, busy, appId, running, onRefresh, onErr
       )}
       {info.dirty && <span className="git-branch" title="Uncommitted changes">*</span>}
       <span className={`git-badge ${cls}`}>{text}</span>
-      {info.upstream && info.behind > 0 && (
+      {info.upstream && info.behind > 0 && !info.ahead && (
         <button
-          className="git-pull"
-          disabled={!!working || running || busy}
-          title={blocked ?? (info.ahead ? "Diverged: a fast-forward pull will be refused" : "Fast-forward to the latest")}
+          className={`git-pull${working === "Pulling…" ? " pulling" : ""}`}
+          disabled={!!working || busy}
+          title={running
+            ? "Fast-forward to the latest. Running apps with hot reload will pick the changes up; others need a restart."
+            : "Fast-forward to the latest"}
           onClick={() => void act("Pulling…", () => api.gitPull(appId))}
         >
-          {working === "Pulling…" ? "Pulling…" : "Pull"}
+          {working === "Pulling…" ? <><span className="git-spin" />Pulling…</> : <>↓ Pull {info.behind}</>}
         </button>
       )}
       {working === "Switching…" && <span className="git-badge muted">Switching…</span>}
