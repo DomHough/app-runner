@@ -124,6 +124,11 @@ export const api = {
   composeInfo: (id: string) => invoke<ComposeInfo>("compose_info", { id }),
   composeUp: (id: string) => invoke<string>("compose_up", { id }),
   composeStop: (id: string) => invoke<string>("compose_stop", { id }),
+  openShell: (appId: string, configId: string | null, rows: number, cols: number) =>
+    invoke<string>("open_shell", { appId, configId, rows, cols }),
+  writeShell: (id: string, data: string) => invoke<void>("write_shell", { id, data }),
+  resizeShell: (id: string, rows: number, cols: number) => invoke<void>("resize_shell", { id, rows, cols }),
+  closeShell: (id: string) => invoke<void>("close_shell", { id }),
   getBuffer: (id: string) => invoke<string>("get_buffer", { id }),
 };
 

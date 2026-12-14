@@ -9,5 +9,6 @@ pub mod job;
 pub mod launch;
 pub mod model;
 pub mod ports;
+pub mod shell;
 pub mod process;
 pub mod profiles;

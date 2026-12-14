@@ -8,6 +8,7 @@ use runner_core::model::{App, Config, Group, LaunchConfig, Profile};
 use runner_core::ports;
 use runner_core::process::{Manager, Sink, StateEvent};
 use runner_core::profiles;
+use runner_core::shell::{ShellManager, ShellSink};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -26,8 +27,20 @@ impl Sink for TauriSink {
     }
 }
 
+struct TauriShellSink(AppHandle);
+
+impl ShellSink for TauriShellSink {
+    fn output(&self, id: &str, data: &str) {
+        let _ = self.0.emit("shell-output", json!({ "id": id, "data": data }));
+    }
+    fn exit(&self, id: &str) {
+        let _ = self.0.emit("shell-exit", json!({ "id": id }));
+    }
+}
+
 struct Ctx {
     manager: Manager,
+    shells: ShellManager,
     config: Mutex<Config>,
     dir: PathBuf,
     profiles: Vec<Profile>,
@@ -432,6 +445,38 @@ fn get_buffer(ctx: State<Ctx>, id: String) -> String {
     ctx.manager.buffer(&id)
 }
 
+/// Opens a one-off terminal in an app's folder (or in a launch configuration's
+/// working subfolder). Nothing about it is saved.
+#[tauri::command]
+fn open_shell(ctx: State<Ctx>, app_id: String, config_id: Option<String>, rows: u16, cols: u16) -> Res<String> {
+    let dir = {
+        let cfg = ctx.config.lock().unwrap();
+        let app = cfg.apps.iter().find(|a| a.id == app_id).ok_or("unknown app")?;
+        match config_id.and_then(|id| app.configs.iter().find(|c| c.id == id)) {
+            Some(lc) => lc.dir(&app.path),
+            None => PathBuf::from(&app.path),
+        }
+    };
+    let id = new_id("sh");
+    ctx.shells.open(&id, &dir, rows.max(2), cols.max(2)).map_err(err)?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn write_shell(ctx: State<Ctx>, id: String, data: String) -> Res<()> {
+    ctx.shells.write(&id, &data).map_err(err)
+}
+
+#[tauri::command]
+fn resize_shell(ctx: State<Ctx>, id: String, rows: u16, cols: u16) {
+    ctx.shells.resize(&id, rows.max(2), cols.max(2));
+}
+
+#[tauri::command]
+fn close_shell(ctx: State<Ctx>, id: String) {
+    ctx.shells.close(&id);
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -440,6 +485,7 @@ fn main() {
             let dir = app.path().app_config_dir()?;
             let ctx = Ctx {
                 manager: Manager::new(Arc::new(TauriSink(app.handle().clone()))),
+                shells: ShellManager::new(Arc::new(TauriShellSink(app.handle().clone()))),
                 config: Mutex::new(config::load(&dir)),
                 dir,
                 profiles: profiles::builtin(),
@@ -453,6 +499,7 @@ fn main() {
                 api.prevent_close();
                 let handle = window.app_handle().clone();
                 std::thread::spawn(move || {
+                    handle.state::<Ctx>().shells.close_all();
                     handle.state::<Ctx>().manager.stop_all();
                     handle.exit(0);
                 });
@@ -463,7 +510,8 @@ fn main() {
             config_options, preview_command, port_is_free, free_port, start_config, stop_config, restart_config, start_app,
             stop_app, start_group, stop_group,
             get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop,
-            git_status, git_branches, git_checkout, git_pull
+            git_status, git_branches, git_checkout, git_pull,
+            open_shell, write_shell, resize_shell, close_shell
         ])
         .run(tauri::generate_context!())
         .expect("error while running App Runner");
@@ -479,6 +527,12 @@ mod tests {
         fn state(&self, _ev: &StateEvent) {}
     }
 
+    struct IgnoreShell;
+    impl ShellSink for IgnoreShell {
+        fn output(&self, _id: &str, _data: &str) {}
+        fn exit(&self, _id: &str) {}
+    }
+
     /// The window stays blank and unresponsive if this never returns.
     #[test]
     fn snapshot_returns() {
@@ -486,6 +540,7 @@ mod tests {
         std::thread::spawn(move || {
             let ctx = Ctx {
                 manager: Manager::new(Arc::new(Ignore)),
+                shells: ShellManager::new(Arc::new(IgnoreShell)),
                 config: Mutex::new(Config::default()),
                 dir: PathBuf::new(),
                 profiles: profiles::builtin(),

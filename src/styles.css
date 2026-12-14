@@ -134,3 +134,5 @@ small, .muted { color: var(--muted); }
 button.link { background: none; border: none; padding: 0; color: inherit; cursor: pointer; }
 .cmd { margin: 0; padding: 6px 8px; background: rgba(0,0,0,.25); border: 1px solid var(--border); border-radius: 4px; white-space: pre-wrap; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 12px; user-select: text; }
 .env-lines { color: var(--muted); }
+.shell-pane { flex: 1; min-height: 0; flex-direction: column; }
+.console-bar .error { color: #f0524f; }
