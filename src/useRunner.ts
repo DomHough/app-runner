@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isActive, type App, type Group, type Profile, type StateEvent } from "./api";
-import { getConsole } from "./terminals";
+import { resetLog, writeLog } from "./terminals";
 
 export function useRunner() {
   const [apps, setApps] = useState<App[]>([]);
@@ -26,13 +26,13 @@ export function useRunner() {
     let cancelled = false;
     (async () => {
       const out = await listen<{ id: string; data: string }>("app-output", (e) => {
-        getConsole(e.payload.id).term.write(e.payload.data);
+        writeLog(e.payload.id, e.payload.data);
       });
       const st = await listen<StateEvent>("app-state", (e) => {
         const was = statesRef.current[e.payload.id]?.state;
         // a fresh run begins: clear the previous run's output
         if (!isActive(was) && (e.payload.state === "starting" || e.payload.state === "running")) {
-          getConsole(e.payload.id).term.reset();
+          resetLog(e.payload.id);
         }
         statesRef.current = { ...statesRef.current, [e.payload.id]: e.payload };
         setStates(statesRef.current);
@@ -45,7 +45,7 @@ export function useRunner() {
       // replay output of runs that started before this window loaded
       for (const s of snap.states) {
         const buf = await api.getBuffer(s.id);
-        if (buf) getConsole(s.id).term.write(buf);
+        if (buf) writeLog(s.id, buf);
       }
     })().catch((e) => setError(String(e)));
     return () => {

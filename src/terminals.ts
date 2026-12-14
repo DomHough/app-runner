@@ -10,6 +10,9 @@ export interface Console {
   fit: FitAddon;
   search: SearchAddon;
   el: HTMLDivElement;
+  /** Output received while the user is selecting text; flushed once the selection is gone. */
+  pending: string[];
+  dragging: boolean;
 }
 
 // IntelliJ-like dark console palette.
@@ -17,6 +20,8 @@ const theme = {
   background: "#1e1f22",
   foreground: "#bcbec4",
   cursor: "#1e1f22",
+  selectionBackground: "#3b5a99",
+  selectionInactiveBackground: "#34476e",
   black: "#000000",
   red: "#f0524f",
   green: "#5fad65",
@@ -73,10 +78,69 @@ export function getConsole(id: string): Console {
     const el = document.createElement("div");
     el.className = "term-host";
     term.open(el);
-    c = { term, fit, search, el };
+    const con: Console = { term, fit, search, el, pending: [], dragging: false };
+    c = con;
     consoles.set(id, c);
+
+    const copySelection = () => {
+      const text = term.getSelection();
+      if (text) void navigator.clipboard.writeText(text).catch(() => undefined);
+      return text.length > 0;
+    };
+    // Ctrl+C / Ctrl+Insert copy the selection instead of being swallowed by the (stdin-less) terminal.
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type === "keydown" && e.ctrlKey && !e.altKey && (e.code === "KeyC" || e.code === "Insert") && term.hasSelection()) {
+        copySelection();
+        e.preventDefault();
+        return false;
+      }
+      if (e.type === "keydown" && e.key === "Escape" && term.hasSelection()) term.clearSelection();
+      return true;
+    });
+    // Right-click copies the selection (no native menu on the canvas-backed terminal).
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      copySelection();
+    });
+    // Hold new output while a selection exists or the mouse is dragging, so it isn't scrolled away or lost.
+    el.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      con.dragging = true;
+      const up = () => {
+        con.dragging = false;
+        window.removeEventListener("mouseup", up, true);
+        flushPending(con);
+      };
+      window.addEventListener("mouseup", up, true);
+    });
+    term.onSelectionChange(() => flushPending(con));
   }
   return c;
+}
+
+function flushPending(c: Console) {
+  if (c.dragging || c.term.hasSelection() || !c.pending.length) return;
+  const data = c.pending.join("");
+  c.pending = [];
+  c.term.write(data);
+}
+
+/** Write log output, holding it back while the user is selecting or has a selection. */
+export function writeLog(id: string, data: string) {
+  const c = getConsole(id);
+  if (c.dragging || c.term.hasSelection()) {
+    c.pending.push(data);
+    // bound memory if the selection is left in place for long
+    if (c.pending.length > 20000) c.pending.splice(0, c.pending.length - 20000);
+    return;
+  }
+  c.term.write(data);
+}
+
+export function resetLog(id: string) {
+  const c = getConsole(id);
+  c.pending = [];
+  c.term.reset();
 }
 
 export function disposeConsole(id: string) {

@@ -95,7 +95,7 @@ export default function ConsoleView({ appId }: { appId: string }) {
             Jump to latest ↓
           </button>
         )}
-        <button onClick={() => getConsole(appId).term.clear()}>Clear</button>
+        <button onClick={() => { const c = getConsole(appId); c.pending = []; c.term.clear(); }}>Clear</button>
       </div>
       <div className={`console-host ${wrap}`} ref={host} />
     </div>
