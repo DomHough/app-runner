@@ -18,7 +18,7 @@ export default function ShellView({ appId, configId, onClose }: { appId: string;
 
   useEffect(() => {
     const term = new Terminal({
-      theme: termTheme,
+      theme: { ...termTheme, cursor: "#bcbec4" },
       cursorBlink: true,
       scrollback: 5000,
       fontFamily: "'Cascadia Mono', Consolas, 'Courier New', monospace",

@@ -126,17 +126,56 @@ export function getConsole(id: string): Console {
  * cursor's row and column as content, so the prompt line stays selectable.
  */
 export function limitSelectionToText(term: Terminal, keepCursorRow = false): void {
+  // xterm paints whole rows (and the blank area to the right of a line's text) for a selection, and
+  // only trims it after the drag ends. Hide its own highlight and paint one that follows the text.
+  term.options.theme = {
+    ...term.options.theme,
+    selectionBackground: "rgba(0,0,0,0)",
+    selectionInactiveBackground: "rgba(0,0,0,0)",
+  };
   let busy = false;
-  term.onSelectionChange(() => {
-    if (busy) return;
-    const pos = term.getSelectionPosition();
-    if (!pos) return;
+  let marks: Array<{ dispose(): void }> = [];
+  let range: { sx: number; sy: number; ex: number; ey: number } | null = null;
+
+  const lens = () => {
     const buf = term.buffer.active;
     const cur = keepCursorRow ? { x: buf.cursorX, y: buf.baseY + buf.cursorY } : null;
     const len = (y: number) => {
       const n = buf.getLine(y)?.translateToString(true).length ?? 0;
       return cur && y === cur.y ? Math.max(n, cur.x) : n;
     };
+    return { buf, cur, len };
+  };
+
+  const paint = () => {
+    marks.forEach((m) => m.dispose());
+    marks = [];
+    if (!range) return;
+    const { buf, len } = lens();
+    const { sx, sy, ex, ey } = range;
+    const from = Math.max(sy, buf.viewportY);
+    const to = Math.min(ey, buf.viewportY + term.rows - 1);
+    for (let y = from; y <= to; y++) {
+      const xs = y === sy ? sx : 0;
+      const xe = y === ey ? ex : Math.max(len(y), 0);
+      if (xe <= xs) continue;
+      const marker = term.registerMarker(y - (buf.baseY + buf.cursorY));
+      if (!marker) continue;
+      const deco = term.registerDecoration({ marker, x: xs, width: xe - xs, backgroundColor: "#3b5a99" });
+      marks.push(marker);
+      if (deco) marks.push(deco);
+    }
+  };
+
+  term.onSelectionChange(() => {
+    if (busy) return;
+    const pos = term.getSelectionPosition();
+    if (!pos) {
+      range = null;
+      paint();
+      return;
+    }
+    const { cur, len, buf } = lens();
     let last = buf.length - 1;
     while (last >= 0 && len(last) === 0) last--;
     if (cur && cur.y > last) last = cur.y;
@@ -149,15 +188,20 @@ export function limitSelectionToText(term: Terminal, keepCursorRow = false): voi
     if (ey > last) { ey = last; ex = len(last); }
     if (ex > len(ey)) ex = len(ey);
     const same = sx === pos.start.x && sy === pos.start.y && ex === pos.end.x && ey === pos.end.y;
-    if (same) return;
-    busy = true;
-    try {
-      if (sy > ey || (sy === ey && sx >= ex)) term.clearSelection();
-      else term.select(sx, sy, (ey - sy) * term.cols + ex - sx);
-    } finally {
-      busy = false;
+    if (!same) {
+      busy = true;
+      try {
+        if (sy > ey || (sy === ey && sx >= ex)) term.clearSelection();
+        else term.select(sx, sy, (ey - sy) * term.cols + ex - sx);
+      } finally {
+        busy = false;
+      }
     }
+    range = term.hasSelection() ? { sx, sy, ex, ey } : null;
+    paint();
   });
+  term.onScroll(paint);
+  term.onResize(paint);
 }
 
 function flushPending(c: Console) {
