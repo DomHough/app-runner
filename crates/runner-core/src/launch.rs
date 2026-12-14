@@ -392,7 +392,7 @@ mod tests {
         let p = profile(crate::profiles::CUSTOM);
 
         let u = build(&app, &c, &p, false).unwrap();
-        assert!(u.program.ends_with(".venv/bin/python"), "{}", u.program);
+        assert!(u.program.replace('\\', "/").ends_with(".venv/bin/python"), "{}", u.program);
         assert_eq!(u.args, vec!["-u", "-m", "quantengine.worker"]);
         assert!(u.env["PATH"].starts_with(&format!("{}", venv.join("bin").display())));
         assert_eq!(u.env["VIRTUAL_ENV"], venv.to_string_lossy());
