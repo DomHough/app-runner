@@ -268,21 +268,25 @@ fn glob(p: &[u8], s: &[u8]) -> bool {
     }
 }
 
-/// Restores files to HEAD. Names from git are relative to the repository root, so the pathspec is
-/// anchored at the top (the app folder may be a subfolder of the repository). Returns git's error
-/// for the first file that could not be restored (e.g. locked by a running dev server on Windows).
-fn discard_generated<'a>(dir: &Path, files: impl Iterator<Item = &'a String>) -> Option<String> {
-    let mut first_err = None;
-    for f in files {
-        let spec = format!(":(top,literal){f}");
-        match git(dir, &["checkout", "-q", "HEAD", "--", &spec], Duration::from_secs(20)) {
-            Out::Done { ok: true, .. } => {}
-            o => {
-                first_err.get_or_insert(failure(o, &format!("restoring {f}")));
-            }
-        }
+/// Pathspec for a name git reported: those are relative to the repository root, while the app
+/// folder may be a subfolder of it.
+fn top(file: &str) -> String {
+    format!(":(top,literal){file}")
+}
+
+/// Runs a git command over a set of repository files.
+fn git_files(dir: &Path, args: &[&str], files: &[String], what: &str) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
     }
-    first_err
+    let specs: Vec<String> = files.iter().map(|f| top(f)).collect();
+    let mut all = args.to_vec();
+    all.push("--");
+    all.extend(specs.iter().map(String::as_str));
+    match git(dir, &all, Duration::from_secs(60)) {
+        Out::Done { ok: true, .. } => Ok(()),
+        o => Err(failure(o, what)),
+    }
 }
 
 /// File names from git's "Your local changes to the following files would be overwritten" message.
@@ -303,68 +307,78 @@ fn overwritten_files(msg: &str) -> Vec<String> {
 
 /// Fast-forward pull of the current branch; never creates merge commits or rebases.
 ///
-/// Local state is handled so git itself never aborts with "would be overwritten":
-/// * files that differ from HEAD only in line endings are reset when the incoming
-///   commits touch them (nothing of value is lost);
-/// * real local edits to files the pull also changes are stashed, the pull is done
-///   and the edits are re-applied (`--autostash`). If re-applying conflicts, the
-///   edits stay safe in the stash and the message names the files.
+/// Local state is handled so git does not abort with "would be overwritten":
+/// * generated files (e.g. routeTree.gen.ts) take the incoming version. A running dev server
+///   rewrites them the moment they change, so restoring them before the merge cannot work. Instead
+///   the incoming version is staged: git then has nothing to do for that path and never looks at
+///   the work-tree copy, however often it is rewritten;
+/// * files that differ from HEAD only in line endings are reset when the incoming commits touch
+///   them (nothing of value is lost);
+/// * real local edits to files the pull also changes are stashed, the pull is done and the edits
+///   are re-applied. If re-applying conflicts, the edits stay safe in the stash and the message
+///   names the files.
 /// Real uncommitted work is never discarded.
 pub fn pull_ff(dir: &Path, generated: &[String]) -> Result<String, String> {
     // Bring in the new commits first so we know which files the pull will touch.
     if let Out::Done { ok: false, .. } | Out::TimedOut = git(dir, &["fetch", "--quiet"], Duration::from_secs(60)) {
         return Err("Could not reach the remote (fetch failed).".into());
     }
+    // Nothing to fast-forward to (no upstream, diverged, or already up to date): git says which.
+    let can_ff = matches!(git(dir, &["merge-base", "--is-ancestor", "HEAD", "@{u}"], Duration::from_secs(20)), Out::Done { ok: true, .. });
     let incoming = names_z(dir, &["diff", "--name-only", "-z", "--no-renames", "HEAD", "@{u}"]);
-    // Generated files (e.g. routeTree.gen.ts) are rewritten by the dev server: the local copy is
-    // worthless, so drop it and let the pull bring in the upstream version.
-    let mut discard_err = discard_generated(dir, incoming.iter().filter(|f| is_generated(f, generated)));
+    if !can_ff || incoming.is_empty() {
+        return match git(dir, &["pull", "--ff-only"], Duration::from_secs(90)) {
+            Out::Done { ok: true, stdout, .. } => Ok(stdout.trim().to_string()),
+            o => Err(failure(o, "pull")),
+        };
+    }
+
+    let (gen, rest): (Vec<String>, Vec<String>) = incoming.into_iter().partition(|f| is_generated(f, generated));
+    // Unstage any local version first, so it cannot end up in the stash below.
+    git_files(dir, &["reset", "-q", "HEAD"], &gen, "unstaging generated files")?;
     let real = changed_files(dir);
     let raw = names_z(dir, &["-c", "core.filemode=false", "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD"]);
     // Dirty by raw diff but not by content: line-ending noise.
-    for f in raw.iter().filter(|f| !real.contains(f) && incoming.contains(f)) {
-        let _ = git(dir, &["checkout", "-q", "HEAD", "--", f], Duration::from_secs(20));
+    for f in raw.iter().filter(|f| !real.contains(f) && rest.contains(f)) {
+        let _ = git(dir, &["checkout", "-q", "HEAD", "--", &top(f)], Duration::from_secs(20));
     }
-    let overlap: Vec<String> = real.iter().filter(|f| incoming.contains(f)).cloned().collect();
-    let mut args = vec!["pull", "--ff-only"];
-    if !overlap.is_empty() {
-        args.push("--autostash");
-    }
-    let mut out = git(dir, &args, Duration::from_secs(90));
-    // Last resort: if git still refuses because of generated files (a running dev server may have
-    // regenerated them right after the discard), discard them again and retry a few times.
-    for _ in 0..5 {
-        let blocked = match &out {
-            Out::Done { ok: false, stderr, .. } => overwritten_files(stderr),
-            _ => break,
-        };
-        let gen: Vec<&String> = blocked.iter().filter(|f| is_generated(f, generated)).collect();
-        if gen.is_empty() {
-            break;
-        }
-        discard_err = discard_generated(dir, gen.into_iter()).or(discard_err);
-        out = git(dir, &args, Duration::from_secs(90));
-    }
-    match out {
-        Out::Done { ok: true, stdout, stderr } => {
-            let all = format!("{stdout}\n{stderr}");
-            if all.contains("conflict") || all.contains("safe in the stash") {
-                return Err(format!(
-                    "Pulled, but your local edits to {} could not be re-applied cleanly. They are saved in the git stash (git stash list); resolve the conflicts in the working tree or run `git stash pop` later.",
-                    describe_changes(&overlap)
-                ));
+    let overlap: Vec<String> = real.into_iter().filter(|f| rest.contains(f)).collect();
+    git_files(dir, &["stash", "push", "-q"], &overlap, "stashing local edits")?;
+
+    let out = match git_files(dir, &["reset", "-q", "@{u}"], &gen, "taking the incoming generated files") {
+        Ok(()) => git(dir, &["merge", "--ff-only", "@{u}"], Duration::from_secs(90)),
+        Err(e) => Out::Done { ok: false, stdout: String::new(), stderr: e },
+    };
+    let merged = matches!(out, Out::Done { ok: true, .. });
+    if merged {
+        // Tidy the work-tree copies that are still stale. Best effort: a dev server may hold or
+        // rewrite them, and the commit is already in.
+        for f in &gen {
+            let spec = top(f);
+            let stale = !matches!(git(dir, &["diff", "--quiet", "--ignore-cr-at-eol", "HEAD", "--", &spec], Duration::from_secs(20)), Out::Done { ok: true, .. });
+            if stale && git_files(dir, &["checkout", "-q", "HEAD"], std::slice::from_ref(f), "restoring").is_err() {
+                // Deleted upstream: drop the leftover file.
+                let _ = git(dir, &["clean", "-fq", "--", &spec], Duration::from_secs(20));
             }
-            Ok(stdout.trim().to_string())
         }
+    } else {
+        let _ = git_files(dir, &["reset", "-q", "HEAD"], &gen, "unstaging generated files");
+    }
+    let restashed = overlap.is_empty() || matches!(git(dir, &["stash", "pop", "-q"], Duration::from_secs(60)), Out::Done { ok: true, .. });
+    let stash_note = format!(
+        "your local edits to {} could not be re-applied cleanly. They are saved in the git stash (git stash list); resolve the conflicts in the working tree or run `git stash pop` later.",
+        describe_changes(&overlap)
+    );
+    match out {
+        Out::Done { ok: true, stdout, .. } if restashed => Ok(stdout.trim().to_string()),
+        Out::Done { ok: true, .. } => Err(format!("Pulled, but {stash_note}")),
         o => {
-            let msg = failure(o, "pull");
+            let mut msg = failure(o, "pull");
             if msg.contains("would be overwritten") {
-                let mut files = overwritten_files(&msg);
-                if files.is_empty() {
-                    files = overlap;
-                }
-                let why = discard_err.map(|e| format!("\nCould not discard the generated file: {e}")).unwrap_or_default();
-                return Err(format!("The pull would overwrite local files ({}). Commit, stash or move them first.\n{}{}", describe_changes(&files), msg, why));
+                msg = format!("The pull would overwrite local files ({}). Commit, stash or move them first.\n{msg}", describe_changes(&overwritten_files(&msg)));
+            }
+            if !restashed {
+                msg = format!("{msg}\nAlso, {stash_note}");
             }
             Err(msg)
         }
@@ -451,7 +465,7 @@ mod tests {
         let e = pull_ff(&b, &[]).unwrap_err();
         assert!(e.contains("other.txt") && e.contains("stash"), "{e}");
         let stash = ok_text(&b, &["stash", "list"]).unwrap();
-        assert!(stash.contains("autostash") || std::fs::read_to_string(b.join("other.txt")).unwrap().contains("mine"), "{stash}");
+        assert!(!stash.is_empty(), "the edit must be kept in the stash");
     }
 
     #[test]
@@ -521,6 +535,57 @@ mod tests {
         run(&b, &["add", "frontend/src/routeTree.gen.ts"]);
         pull_ff(&b.join("frontend"), &pats).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("frontend/src/routeTree.gen.ts")).unwrap(), "a\nUP\nc\n");
+    }
+
+    /// A running dev server rewrites its generated file the moment git restores it, so the file
+    /// is never clean when the merge looks. The pull must succeed anyway.
+    #[test]
+    fn pull_succeeds_while_a_dev_server_keeps_rewriting_the_generated_file() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let t = tempfile::tempdir().unwrap();
+        let origin = t.path().join("origin.git");
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir_all(a.join("frontend/src")).unwrap();
+        run(t.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        run(&a, &["init", "-q", "-b", "main"]);
+        run(&a, &["config", "core.autocrlf", "false"]);
+        std::fs::write(a.join("frontend/src/routeTree.gen.ts"), "a\nb\nc\n").unwrap();
+        std::fs::write(a.join("src.txt"), "s\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        run(&a, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run(&a, &["push", "-q", "-u", "origin", "main"]);
+        run(t.path(), &["clone", "-q", "-c", "core.autocrlf=true", origin.to_str().unwrap(), b.to_str().unwrap()]);
+        std::fs::write(a.join("frontend/src/routeTree.gen.ts"), "a\nUP\nc\n").unwrap();
+        std::fs::write(a.join("src.txt"), "upstream\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "up"]);
+        run(&a, &["push", "-q"]);
+
+        let file = b.join("frontend/src/routeTree.gen.ts");
+        std::fs::write(&file, "local\n").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let (stop, file) = (stop.clone(), file.clone());
+            std::thread::spawn(move || {
+                let mut n = 0usize;
+                while !stop.load(Ordering::Relaxed) {
+                    n += 1;
+                    let _ = std::fs::write(&file, format!("regenerated{}\n", "x".repeat(n % 7)));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        let result = pull_ff(&b, &["*.gen.ts".to_string()]);
+        stop.store(true, Ordering::Relaxed);
+        watcher.join().unwrap();
+
+        result.unwrap();
+        assert_eq!(ok_text(&b, &["rev-parse", "HEAD"]), ok_text(&a, &["rev-parse", "HEAD"]));
+        assert_eq!(std::fs::read_to_string(b.join("src.txt")).unwrap().trim(), "upstream");
+        assert_eq!(ok_text(&b, &["diff", "--cached", "--name-only"]).unwrap(), "");
     }
 
     #[test]
