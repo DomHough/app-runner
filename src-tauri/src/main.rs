@@ -182,12 +182,14 @@ fn update_progress(ctx: State<Ctx>) -> update::Progress {
 
 /// Stops everything and exits so the (already built) update can install itself.
 #[tauri::command]
-fn update_restart(app: AppHandle) {
+fn update_restart(app: AppHandle, ctx: State<Ctx>) -> Res<()> {
+    update::approve(&ctx.dir)?;
     std::thread::spawn(move || {
         app.state::<Ctx>().shells.close_all();
         app.state::<Ctx>().manager.stop_all();
         app.exit(0);
     });
+    Ok(())
 }
 
 /// Branch and upstream comparison for an app folder. Runs off the UI thread;
