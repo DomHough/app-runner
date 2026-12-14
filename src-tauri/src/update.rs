@@ -124,9 +124,12 @@ pub fn start(dir: &Path) -> Result<(), String> {
                 .spawn()
                 .map(|_| ())
         };
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW, plus CREATE_BREAKAWAY_FROM_JOB
-        // so the helper outlives the launcher; some job setups refuse breakaway, so retry without it.
-        let base = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW, plus CREATE_BREAKAWAY_FROM_JOB so the helper
+        // outlives the launcher; some job setups refuse breakaway, so retry without it.
+        // Not DETACHED_PROCESS: with it powershell.exe exits at once without running the script
+        // (found on Windows: update.log stayed empty at "building"). A child process survives its
+        // parent exiting anyway.
+        let base = 0x0000_0200 | 0x0800_0000;
         spawn(base | 0x0100_0000)
             .or_else(|_| spawn(base))
             .map_err(|e| format!("could not start the update helper: {e}"))
