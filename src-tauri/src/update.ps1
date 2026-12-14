@@ -9,12 +9,15 @@ function Status($s) { Set-Content -Path $statusFile -Value $s -Encoding ascii }
 function Log($m) { Add-Content -Path $log -Value $m -Encoding utf8 }
 function Step($title, $cmd) {
   Log ""; Log "> $title"
-  cmd /c "cd /d `"$Src`" && $cmd >> `"$log`" 2>&1"
+  # A batch file avoids PowerShell's argument quoting for cmd.exe; output streams live into the log.
+  $bat = Join-Path $Dir 'update-step.cmd'
+  Set-Content -Path $bat -Encoding ascii -Value @("@echo off", "cd /d `"$Src`"", "call $cmd >> `"$log`" 2>&1", "exit /b %errorlevel%")
+  & cmd.exe /d /c $bat
   if ($LASTEXITCODE -ne 0) { throw "$title failed (exit code $LASTEXITCODE)" }
 }
 try {
   Remove-Item (Join-Path $Dir 'update.go') -ErrorAction SilentlyContinue
-  Set-Content -Path $log -Value "Update started $(Get-Date)" -Encoding utf8
+  Set-Content -Path $log -Value "Update started $(Get-Date) (PowerShell $($PSVersionTable.PSVersion))" -Encoding utf8
   Status 'building'
   $branch = (git -C $Src rev-parse --abbrev-ref HEAD).Trim()
   if ($branch -ne 'master') { throw "Source folder is on '$branch', not master. Switch it to master and retry." }
