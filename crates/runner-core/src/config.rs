@@ -53,6 +53,7 @@ mod tests {
                 wait_for_ready: true,
             }],
             groups: vec![],
+            ..Default::default()
         };
         save(dir.path(), &cfg).unwrap();
         assert_eq!(load(dir.path()), cfg);
