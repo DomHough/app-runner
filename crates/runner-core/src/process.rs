@@ -6,7 +6,7 @@ use crate::launch::LaunchSpec;
 use anyhow::{anyhow, Result};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const LOG_COLS: u16 = 1000;
 const BUFFER_CAP: usize = 2_000_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunState {
     Stopped,
@@ -27,7 +27,7 @@ pub enum RunState {
     Crashed,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StateEvent {
     pub id: String,
@@ -75,11 +75,52 @@ fn ansi_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07").unwrap())
 }
 
+/// Appends console text, dropping the oldest whole lines once the buffer exceeds its cap.
+pub fn push_capped(buf: &mut String, text: &str) {
+    buf.push_str(text);
+    if buf.len() > BUFFER_CAP {
+        let mut cut = buf.len() - BUFFER_CAP * 3 / 4;
+        while !buf.is_char_boundary(cut) {
+            cut += 1;
+        }
+        if let Some(nl) = buf[cut..].find('\n') {
+            cut += nl + 1;
+        }
+        buf.drain(..cut);
+    }
+}
+
+/// What the launcher needs from a process manager: the in-process [`Manager`], or a client of the
+/// background host (`host` module) that keeps apps alive across launcher restarts.
+pub trait Runner: Send + Sync {
+    fn state(&self, id: &str) -> Option<StateEvent>;
+    fn all_states(&self) -> Vec<StateEvent>;
+    fn buffer(&self, id: &str) -> String;
+    fn is_active(&self, id: &str) -> bool;
+    fn start(&self, spec: &LaunchSpec) -> Result<()>;
+    fn stop(&self, id: &str);
+    fn restart(&self, spec: &LaunchSpec) -> Result<()>;
+    fn stop_all(&self);
+    fn start_many(&self, specs: Vec<LaunchSpec>, wait_for_ready: bool);
+}
+
+impl Runner for Manager {
+    fn state(&self, id: &str) -> Option<StateEvent> { Manager::state(self, id) }
+    fn all_states(&self) -> Vec<StateEvent> { Manager::all_states(self) }
+    fn buffer(&self, id: &str) -> String { Manager::buffer(self, id) }
+    fn is_active(&self, id: &str) -> bool { Manager::is_active(self, id) }
+    fn start(&self, spec: &LaunchSpec) -> Result<()> { Manager::start(self, spec) }
+    fn stop(&self, id: &str) { Manager::stop(self, id) }
+    fn restart(&self, spec: &LaunchSpec) -> Result<()> { Manager::restart(self, spec) }
+    fn stop_all(&self) { Manager::stop_all(self) }
+    fn start_many(&self, specs: Vec<LaunchSpec>, wait_for_ready: bool) { Manager::start_many(self, specs, wait_for_ready) }
+}
+
 pub fn strip_ansi(s: &str) -> String {
     ansi_re().replace_all(s, "").into_owned()
 }
 
-fn kill_tree(pid: u32) {
+pub fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -130,18 +171,7 @@ impl Manager {
     fn emit_output(&self, id: &str, text: &str) {
         {
             let mut g = self.inner.lock().unwrap();
-            let buf = g.buffers.entry(id.to_string()).or_default();
-            buf.push_str(text);
-            if buf.len() > BUFFER_CAP {
-                let mut cut = buf.len() - BUFFER_CAP * 3 / 4;
-                while !buf.is_char_boundary(cut) {
-                    cut += 1;
-                }
-                if let Some(nl) = buf[cut..].find('\n') {
-                    cut += nl + 1;
-                }
-                buf.drain(..cut);
-            }
+            push_capped(g.buffers.entry(id.to_string()).or_default(), text);
         }
         self.sink.output(id, text);
     }

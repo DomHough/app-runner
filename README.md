@@ -12,6 +12,17 @@ working sub-folder, environment variables, an optional ready-regex, and a Python
 `.venv`/`venv` in the folder or its parents and activates it. On Windows each app runs in a job
 object, so Stop (and closing the launcher) ends the whole process tree.
 
+## Keeping apps running across restarts and updates
+Off by default (apps stop when the launcher closes). Tick **Keep apps running** in the top bar and, after
+the next launch, apps run in a small headless background host (`app-runner --host`, a copy of the exe kept
+in `%APPDATA%\dev.apprunner.app\host`, so installing an update never hits a locked file). Closing the
+launcher leaves them running; the next launch reattaches with their state and recent console output. The
+update dialog then offers **Continue** (keep apps running) or **Terminate** (stop everything). The host
+listens on a random loopback port with a token (`host.json`), exits by itself once idle, and is only
+reused by launchers with the same protocol version; if a host of another version is found, the top bar
+offers to terminate it (which stops its apps). One-off terminals are not kept. If the host crashes its
+apps end with it and show as crashed.
+
 ## Stack
 Tauri 2 (Rust) + React/TypeScript. Each app runs in a pseudo-terminal (ConPTY on Windows)
 so Spring Boot and Vite colour themselves; output is rendered by xterm.js.
