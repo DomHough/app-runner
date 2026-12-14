@@ -268,10 +268,21 @@ fn glob(p: &[u8], s: &[u8]) -> bool {
     }
 }
 
-fn discard_generated<'a>(dir: &Path, files: impl Iterator<Item = &'a String>) {
+/// Restores files to HEAD. Names from git are relative to the repository root, so the pathspec is
+/// anchored at the top (the app folder may be a subfolder of the repository). Returns git's error
+/// for the first file that could not be restored (e.g. locked by a running dev server on Windows).
+fn discard_generated<'a>(dir: &Path, files: impl Iterator<Item = &'a String>) -> Option<String> {
+    let mut first_err = None;
     for f in files {
-        let _ = git(dir, &["checkout", "-q", "HEAD", "--", f], Duration::from_secs(20));
+        let spec = format!(":(top,literal){f}");
+        match git(dir, &["checkout", "-q", "HEAD", "--", &spec], Duration::from_secs(20)) {
+            Out::Done { ok: true, .. } => {}
+            o => {
+                first_err.get_or_insert(failure(o, &format!("restoring {f}")));
+            }
+        }
     }
+    first_err
 }
 
 /// File names from git's "Your local changes to the following files would be overwritten" message.
@@ -307,7 +318,7 @@ pub fn pull_ff(dir: &Path, generated: &[String]) -> Result<String, String> {
     let incoming = names_z(dir, &["diff", "--name-only", "-z", "--no-renames", "HEAD", "@{u}"]);
     // Generated files (e.g. routeTree.gen.ts) are rewritten by the dev server: the local copy is
     // worthless, so drop it and let the pull bring in the upstream version.
-    discard_generated(dir, incoming.iter().filter(|f| is_generated(f, generated)));
+    let mut discard_err = discard_generated(dir, incoming.iter().filter(|f| is_generated(f, generated)));
     let real = changed_files(dir);
     let raw = names_z(dir, &["-c", "core.filemode=false", "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD"]);
     // Dirty by raw diff but not by content: line-ending noise.
@@ -320,13 +331,19 @@ pub fn pull_ff(dir: &Path, generated: &[String]) -> Result<String, String> {
         args.push("--autostash");
     }
     let mut out = git(dir, &args, Duration::from_secs(90));
-    // Safety net: if git still refuses because of generated files, discard them and retry once.
-    if let Out::Done { ok: false, stderr, .. } = &out {
-        let blocked = overwritten_files(stderr);
-        if blocked.iter().any(|f| is_generated(f, generated)) {
-            discard_generated(dir, blocked.iter().filter(|f| is_generated(f, generated)));
-            out = git(dir, &args, Duration::from_secs(90));
+    // Last resort: if git still refuses because of generated files (a running dev server may have
+    // regenerated them right after the discard), discard them again and retry a few times.
+    for _ in 0..5 {
+        let blocked = match &out {
+            Out::Done { ok: false, stderr, .. } => overwritten_files(stderr),
+            _ => break,
+        };
+        let gen: Vec<&String> = blocked.iter().filter(|f| is_generated(f, generated)).collect();
+        if gen.is_empty() {
+            break;
         }
+        discard_err = discard_generated(dir, gen.into_iter()).or(discard_err);
+        out = git(dir, &args, Duration::from_secs(90));
     }
     match out {
         Out::Done { ok: true, stdout, stderr } => {
@@ -346,7 +363,8 @@ pub fn pull_ff(dir: &Path, generated: &[String]) -> Result<String, String> {
                 if files.is_empty() {
                     files = overlap;
                 }
-                return Err(format!("The pull would overwrite local files ({}). Commit, stash or move them first.\n{}", describe_changes(&files), msg));
+                let why = discard_err.map(|e| format!("\nCould not discard the generated file: {e}")).unwrap_or_default();
+                return Err(format!("The pull would overwrite local files ({}). Commit, stash or move them first.\n{}{}", describe_changes(&files), msg, why));
             }
             Err(msg)
         }
@@ -473,6 +491,36 @@ mod tests {
         pull_ff(&b, &pats).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("frontend/src/routeTree.gen.ts")).unwrap(), "a\nUP\nc\n");
         assert_eq!(std::fs::read_to_string(b.join("src.txt")).unwrap(), "upstream\n");
+    }
+
+    #[test]
+    fn generated_files_discarded_when_app_is_a_repo_subfolder() {
+        let t = tempfile::tempdir().unwrap();
+        let origin = t.path().join("origin.git");
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir_all(a.join("frontend/src")).unwrap();
+        std::fs::create_dir_all(a.join("backend")).unwrap();
+        run(t.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        run(&a, &["init", "-q", "-b", "main"]);
+        run(&a, &["config", "core.autocrlf", "false"]);
+        std::fs::write(a.join("frontend/src/routeTree.gen.ts"), "a\nb\nc\n").unwrap();
+        std::fs::write(a.join("backend/x.txt"), "x\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        run(&a, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run(&a, &["push", "-q", "-u", "origin", "main"]);
+        run(t.path(), &["clone", "-q", origin.to_str().unwrap(), b.to_str().unwrap()]);
+        run(&b, &["config", "core.autocrlf", "false"]);
+        std::fs::write(a.join("frontend/src/routeTree.gen.ts"), "a\nUP\nc\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "up"]);
+        run(&a, &["push", "-q"]);
+        std::fs::write(b.join("frontend/src/routeTree.gen.ts"), "a\r\nUP2\r\nc\r\n").unwrap();
+        let pats = vec!["routeTree.gen.ts".to_string()];
+        // The app folder is the repo's frontend/ subfolder; also staged local edit.
+        run(&b, &["add", "frontend/src/routeTree.gen.ts"]);
+        pull_ff(&b.join("frontend"), &pats).unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("frontend/src/routeTree.gen.ts")).unwrap(), "a\nUP\nc\n");
     }
 
     #[test]
