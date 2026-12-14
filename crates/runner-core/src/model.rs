@@ -209,6 +209,10 @@ pub struct Config {
     /// their local version instead of being blocked by it. Patterns without `/` match the file name.
     #[serde(default = "default_generated")]
     pub generated_file_patterns: Vec<String>,
+    /// Run apps in a background host process so they keep running when the launcher closes or
+    /// updates, and are reattached on the next start. Off: apps stop when the launcher closes.
+    #[serde(default)]
+    pub background_host: bool,
 }
 
 pub fn default_generated() -> Vec<String> {
@@ -217,6 +221,6 @@ pub fn default_generated() -> Vec<String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { apps: vec![], groups: vec![], generated_file_patterns: default_generated() }
+        Config { apps: vec![], groups: vec![], generated_file_patterns: default_generated(), background_host: false }
     }
 }

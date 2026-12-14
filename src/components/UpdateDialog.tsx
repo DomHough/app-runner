@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type UpdateProgress } from "../api";
+import { api, type HostInfo, type UpdateProgress } from "../api";
 
 export default function UpdateDialog({ onClose }: { onClose: () => void }) {
   const [p, setP] = useState<UpdateProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [host, setHost] = useState<HostInfo | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
   const started = p !== null;
+
+  useEffect(() => {
+    api.hostInfo().then(setHost).catch(() => {});
+  }, []);
 
   // Reopening the dialog while a build runs or is waiting for the restart click resumes it.
   useEffect(() => {
@@ -45,18 +50,31 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
               This pulls the latest <code>master</code>, builds it, then reinstalls and restarts the launcher. The
               build runs in the background and the current version keeps working; if it fails nothing changes.
             </p>
-            <p><strong>Restarting stops all running apps</strong>, as closing the launcher always does.</p>
+            {host?.active ? (
+              <p>Apps run in the background host, so when it is time to restart you can choose to leave them running.</p>
+            ) : (
+              <p>
+                <strong>Restarting stops all running apps</strong>, as closing the launcher does. Enable “Keep apps
+                running” in the top bar to be able to leave them running across updates.
+              </p>
+            )}
           </>
         )}
         {phase === "building" && <p>Building… this can take a few minutes.</p>}
-        {phase === "ready" && <p>Build finished. It installs only when you restart here; closing the launcher any other way discards it. Running apps will be stopped.</p>}
+        {phase === "ready" && <p>Build finished. It installs only when you restart here; closing the launcher any other way discards it.{host?.active ? " Open terminals are closed either way." : " Running apps will be stopped."}</p>}
         {phase === "installing" && <p>Installing; the launcher reopens automatically.</p>}
         {phase === "failed" && <p className="error">The update failed. The current version is unchanged.</p>}
         {error && <p className="error">{error}</p>}
         {started && <pre ref={logRef} className="update-log">{p.log || "Starting…"}</pre>}
         <div className="modal-actions">
           {!started && <button className="primary" onClick={start}>Build update</button>}
-          {phase === "ready" && <button className="primary" onClick={() => api.updateRestart().catch((e) => setError(String(e)))}>Stop apps and restart</button>}
+          {phase === "ready" && host?.active && (
+            <>
+              <button className="primary" title="Apps keep running and are reattached after the restart" onClick={() => api.updateRestart(true).catch((e) => setError(String(e)))}>Continue: keep apps running</button>
+              <button title="Stops every app, then restarts" onClick={() => api.updateRestart(false).catch((e) => setError(String(e)))}>Terminate apps and restart</button>
+            </>
+          )}
+          {phase === "ready" && !host?.active && <button className="primary" onClick={() => api.updateRestart(false).catch((e) => setError(String(e)))}>Stop apps and restart</button>}
           {phase === "failed" && <button onClick={start}>Retry</button>}
           <span className="grow" />
           {!busy && <button onClick={onClose}>{phase === "ready" ? "Later" : "Close"}</button>}

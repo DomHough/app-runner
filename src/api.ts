@@ -93,6 +93,15 @@ export interface UpdateProgress {
   log: string;
 }
 
+export interface HostInfo {
+  /** Saved setting; applies on the next launch. */
+  enabled: boolean;
+  /** This session's apps run in the background host. */
+  active: boolean;
+  notice: string | null;
+  stale: boolean;
+}
+
 export interface ComposeInfo {
   status: DockerStatus;
   running: string[];
@@ -136,7 +145,10 @@ export const api = {
   updateCheck: () => invoke<UpdateInfo>("update_check"),
   updateStart: () => invoke<void>("update_start"),
   updateProgress: () => invoke<UpdateProgress>("update_progress"),
-  updateRestart: () => invoke<void>("update_restart"),
+  updateRestart: (keepApps: boolean) => invoke<void>("update_restart", { keepApps }),
+  hostInfo: () => invoke<HostInfo>("host_info"),
+  setBackgroundHost: (enabled: boolean) => invoke<void>("set_background_host", { enabled }),
+  hostKillStale: () => invoke<void>("host_kill_stale"),
   composeInfo: (id: string) => invoke<ComposeInfo>("compose_info", { id }),
   composeUp: (id: string) => invoke<string>("compose_up", { id }),
   composeStop: (id: string) => invoke<string>("compose_stop", { id }),

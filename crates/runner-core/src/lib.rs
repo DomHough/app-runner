@@ -5,6 +5,7 @@
 pub mod config;
 pub mod docker;
 pub mod git;
+pub mod host;
 pub mod job;
 pub mod launch;
 pub mod model;

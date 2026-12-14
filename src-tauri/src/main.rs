@@ -8,7 +8,8 @@ use runner_core::git::{self, GitInfo};
 use runner_core::launch::{self, LaunchSpec};
 use runner_core::model::{App, Config, Group, LaunchConfig, Profile};
 use runner_core::ports;
-use runner_core::process::{Manager, Sink, StateEvent};
+use runner_core::host::{self, ConnectError, HostOptions, RemoteManager};
+use runner_core::process::{Manager, Runner, Sink, StateEvent};
 use runner_core::profiles;
 use runner_core::shell::{ShellManager, ShellSink};
 use serde::Serialize;
@@ -41,7 +42,12 @@ impl ShellSink for TauriShellSink {
 }
 
 struct Ctx {
-    manager: Manager,
+    manager: Arc<dyn Runner>,
+    /// Set when apps run in the background host (they then outlive the launcher).
+    remote: Option<RemoteManager>,
+    /// Why the background host could not be used this session, if it was wanted.
+    host_notice: Option<String>,
+    stale_host: bool,
     shells: ShellManager,
     config: Mutex<Config>,
     dir: PathBuf,
@@ -180,16 +186,95 @@ fn update_progress(ctx: State<Ctx>) -> update::Progress {
     update::progress(&ctx.dir)
 }
 
-/// Stops everything and exits so the (already built) update can install itself.
+/// Exits so the (already built) update can install itself. `keep_apps` leaves the apps running in
+/// the background host, which the restarted launcher reattaches to; otherwise everything stops.
 #[tauri::command]
-fn update_restart(app: AppHandle, ctx: State<Ctx>) -> Res<()> {
+fn update_restart(app: AppHandle, ctx: State<Ctx>, keep_apps: bool) -> Res<()> {
+    if keep_apps && ctx.remote.is_none() {
+        return Err("Apps can only keep running when the background host is enabled".into());
+    }
     update::approve(&ctx.dir)?;
     std::thread::spawn(move || {
-        app.state::<Ctx>().shells.close_all();
-        app.state::<Ctx>().manager.stop_all();
+        let ctx = app.state::<Ctx>();
+        ctx.shells.close_all();
+        match (&ctx.remote, keep_apps) {
+            (Some(_), true) => {}
+            (Some(r), false) => r.shutdown(),
+            (None, _) => ctx.manager.stop_all(),
+        }
         app.exit(0);
     });
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostInfo {
+    /// The saved setting (takes effect on the next launch).
+    enabled: bool,
+    /// This session's apps run in the background host.
+    active: bool,
+    notice: Option<String>,
+    stale: bool,
+}
+
+#[tauri::command]
+fn host_info(ctx: State<Ctx>) -> HostInfo {
+    HostInfo {
+        enabled: ctx.config.lock().unwrap().background_host,
+        active: ctx.remote.is_some(),
+        notice: ctx.host_notice.clone(),
+        stale: ctx.stale_host,
+    }
+}
+
+#[tauri::command]
+fn set_background_host(ctx: State<Ctx>, enabled: bool) -> Res<()> {
+    let mut cfg = ctx.config.lock().unwrap();
+    cfg.background_host = enabled;
+    ctx.persist(&cfg)
+}
+
+/// Kills a background host of another version, and with it the apps it runs.
+#[tauri::command]
+fn host_kill_stale(ctx: State<Ctx>) -> Res<()> {
+    if !ctx.stale_host {
+        return Err("no incompatible host".into());
+    }
+    host::kill_stale(&ctx.dir);
+    Ok(())
+}
+
+/// The host runs a copy of this executable, so installing an update over the launcher never hits a
+/// locked file. Copies are named by build, which also keeps stale ones apart.
+fn attach_host(dir: &std::path::Path, sink: Arc<dyn Sink>) -> Result<RemoteManager, ConnectError> {
+    let other = |e: std::io::Error| ConnectError::Other(e.to_string());
+    let sha: String = update::BUILD_SHA.chars().take(12).collect();
+    let tag = if sha.is_empty() { "dev".to_string() } else { sha.clone() };
+    let hosts = dir.join("host");
+    std::fs::create_dir_all(&hosts).map_err(other)?;
+    let copy = hosts.join(format!("app-runner-host-{tag}{}", std::env::consts::EXE_SUFFIX));
+    let me = std::env::current_exe().map_err(other)?;
+    let same = std::fs::metadata(&copy).ok().zip(std::fs::metadata(&me).ok()).is_some_and(|(a, b)| a.len() == b.len());
+    // A copy in use by a running host of this build cannot be replaced, and need not be.
+    if !same && std::fs::copy(&me, &copy).is_err() && !copy.exists() {
+        return Err(ConnectError::Other("could not copy the host executable".into()));
+    }
+    let attached = RemoteManager::attach(dir.to_path_buf(), copy.clone(), tag, sink);
+    // Hosts of other builds that have since exited leave their copies behind.
+    if let Ok(entries) = std::fs::read_dir(&hosts) {
+        for e in entries.flatten().filter(|e| e.path() != copy) {
+            let _ = std::fs::remove_file(e.path()); // fails while that host still runs
+        }
+    }
+    attached
+}
+
+fn host_main(args: &[String]) {
+    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let Some(dir) = arg("--dir") else { return };
+    let opts = HostOptions { dir: dir.into(), sha: arg("--sha").unwrap_or_default(), idle_exit: std::time::Duration::from_secs(20) };
+    let _ = host::run_host(opts);
 }
 
 /// Branch and upstream comparison for an app folder. Runs off the UI thread;
@@ -509,15 +594,42 @@ fn close_shell(ctx: State<Ctx>, id: String) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--host") {
+        return host_main(&args);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
+            let config = config::load(&dir);
+            let sink = Arc::new(TauriSink(app.handle().clone()));
+            let (mut remote, mut host_notice, mut stale_host) = (None, None, false);
+            if config.background_host {
+                match attach_host(&dir, sink.clone()) {
+                    Ok(r) => remote = Some(r),
+                    Err(ConnectError::Incompatible { sha, reason, .. }) => {
+                        stale_host = true;
+                        host_notice = Some(format!(
+                            "A background host from another version ({}) is still running apps and cannot be reattached: {reason}. Terminate it to continue; its apps will be stopped.",
+                            sha.chars().take(7).collect::<String>()
+                        ));
+                    }
+                    Err(e) => host_notice = Some(format!("Could not use the background host: {e}. Apps will stop when the launcher closes.")),
+                }
+            }
+            let manager: Arc<dyn Runner> = match &remote {
+                Some(r) => Arc::new(r.clone()),
+                None => Arc::new(Manager::new(sink)),
+            };
             let ctx = Ctx {
-                manager: Manager::new(Arc::new(TauriSink(app.handle().clone()))),
+                manager,
+                remote,
+                host_notice,
+                stale_host,
                 shells: ShellManager::new(Arc::new(TauriShellSink(app.handle().clone()))),
-                config: Mutex::new(config::load(&dir)),
+                config: Mutex::new(config),
                 dir,
                 profiles: profiles::builtin(),
             };
@@ -530,8 +642,12 @@ fn main() {
                 api.prevent_close();
                 let handle = window.app_handle().clone();
                 std::thread::spawn(move || {
-                    handle.state::<Ctx>().shells.close_all();
-                    handle.state::<Ctx>().manager.stop_all();
+                    let ctx = handle.state::<Ctx>();
+                    ctx.shells.close_all();
+                    // With the background host the apps keep running and are reattached next time.
+                    if ctx.remote.is_none() {
+                        ctx.manager.stop_all();
+                    }
                     handle.exit(0);
                 });
             }
@@ -542,7 +658,7 @@ fn main() {
             stop_app, start_group, stop_group,
             get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop,
             git_status, git_branches, git_checkout, git_pull,
-            update_check, update_start, update_progress, update_restart,
+            update_check, update_start, update_progress, update_restart, host_info, set_background_host, host_kill_stale,
             open_shell, write_shell, resize_shell, close_shell
         ])
         .run(tauri::generate_context!())
@@ -571,7 +687,10 @@ mod tests {
         let (done, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let ctx = Ctx {
-                manager: Manager::new(Arc::new(Ignore)),
+                manager: Arc::new(Manager::new(Arc::new(Ignore))),
+                remote: None,
+                host_notice: None,
+                stale_host: false,
                 shells: ShellManager::new(Arc::new(IgnoreShell)),
                 config: Mutex::new(Config::default()),
                 dir: PathBuf::new(),
