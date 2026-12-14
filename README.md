@@ -6,6 +6,12 @@ Boot backend and a TanStack Start frontend, each with its own working sub-folder
 settings and console), run them singly, all at once ("Run all"), or in cross-app groups, and
 watch coloured, read-only console output. Stops every launched app when closed.
 
+**Custom command** configurations run anything else from a project folder: a command line, a Python
+module (`python -m quantengine.worker`) or script, or an npm/pnpm/yarn/bun script. They have a
+working sub-folder, environment variables, an optional ready-regex, and a Python helper that finds
+`.venv`/`venv` in the folder or its parents and activates it. On Windows each app runs in a job
+object, so Stop (and closing the launcher) ends the whole process tree.
+
 ## Stack
 Tauri 2 (Rust) + React/TypeScript. Each app runs in a pseudo-terminal (ConPTY on Windows)
 so Spring Boot and Vite colour themselves; output is rendered by xterm.js.

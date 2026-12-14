@@ -212,16 +212,14 @@ async fn compose_stop(ctx: State<'_, Ctx>, id: String) -> Res<String> {
 }
 
 /// Registers a project folder as one app, with a launch configuration for
-/// every Spring Boot / TanStack Start project found in it (or its sub-folders).
+/// every Spring Boot / TanStack Start project found in it (or its sub-folders),
+/// or a single custom command when none is found.
 #[tauri::command]
 fn add_app(ctx: State<Ctx>, path: String) -> Res<App> {
     let dir = PathBuf::from(&path);
     let found = profiles::discover(&dir, &ctx.profiles);
-    if found.is_empty() {
-        return Err("Couldn't find a Spring Boot or TanStack Start project in this folder or its sub-folders.".into());
-    }
     let name_of = |pid: &str| ctx.profiles.iter().find(|p| p.id == pid).map(|p| p.name.clone()).unwrap_or_default();
-    let configs = found
+    let configs: Vec<LaunchConfig> = found
         .iter()
         .map(|f| {
             let shared = found.iter().filter(|o| o.profile_id == f.profile_id).count() > 1;
@@ -229,6 +227,15 @@ fn add_app(ctx: State<Ctx>, path: String) -> Res<App> {
             new_config(name, f.folder.clone(), f.profile_id.clone())
         })
         .collect();
+    // Nothing recognised: start with an empty custom command (Python module when it looks like a Python project).
+    let configs = if configs.is_empty() {
+        let mut lc = new_config("Custom command".into(), String::new(), profiles::CUSTOM.into());
+        let python = ["pyproject.toml", "requirements.txt", "setup.py"].iter().any(|f| dir.join(f).exists());
+        lc.values.insert("kind".into(), serde_json::json!(if python { "python-module" } else { "command" }));
+        vec![lc]
+    } else {
+        configs
+    };
     let app = App { id: new_id("app"), name: folder_name(&dir), path, configs, wait_for_ready: true };
     let mut cfg = ctx.config.lock().unwrap();
     cfg.apps.push(app.clone());
@@ -247,7 +254,7 @@ fn add_config(ctx: State<Ctx>, app_id: String, folder: String, profile_id: Optio
         Some(id) => ctx.profiles.iter().find(|p| p.id == id),
         None => profiles::detect(&dir, &ctx.profiles),
     }
-    .ok_or("Couldn't recognise that folder as a Spring Boot or TanStack Start project.")?;
+    .ok_or("Couldn't recognise that folder. Choose a type (e.g. Custom command) instead of auto-detect.")?;
     let label = if folder.trim().is_empty() { profile.name.clone() } else { folder_name(std::path::Path::new(folder.trim())) };
     let name = if app.configs.iter().any(|c| c.name == label) { format!("{label} {}", app.configs.len() + 1) } else { label };
     let lc = new_config(name, folder, profile.id.clone());

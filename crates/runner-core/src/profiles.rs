@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub const SPRING_BOOT: &str = "spring-boot";
 pub const TANSTACK_START: &str = "tanstack-start";
+pub const CUSTOM: &str = "custom";
 
 fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -106,7 +107,52 @@ pub fn builtin() -> Vec<Profile> {
                 },
             ],
         },
+        Profile {
+            id: CUSTOM.into(),
+            name: "Custom command".into(),
+            detect: vec![],
+            launcher: Launcher::CustomCommand,
+            ready_pattern: None,
+            url_pattern: Some(r#"(https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s'"<>)]*)"#.into()),
+            url_template: Some("{1}".into()),
+            env: env(&[("FORCE_COLOR", "1"), ("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8"), ("TERM", "xterm-256color")]),
+            fields: vec![
+                Field {
+                    key: "python".into(),
+                    label: "Python environment (venv)".into(),
+                    kind: FieldKind::Select,
+                    target: None,
+                    default: None,
+                    options: Some(OptionsSource::PythonEnvs),
+                    target_editable: false,
+                },
+                Field {
+                    key: "ready".into(),
+                    label: "Ready when output matches (regex, optional)".into(),
+                    kind: FieldKind::Text,
+                    target: None,
+                    default: None,
+                    options: None,
+                    target_editable: false,
+                },
+            ],
+        },
     ]
+}
+
+/// Virtual environments (folders with a `pyvenv.cfg`) in `dir` and up to three parents,
+/// nearest first. Absolute paths.
+pub fn python_envs(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for base in dir.ancestors().take(4) {
+        for name in [".venv", "venv", "env", ".virtualenv"] {
+            let candidate = base.join(name);
+            if candidate.join("pyvenv.cfg").is_file() {
+                found.push(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    found
 }
 
 /// Which profile (if any) fits the folder. First match in `profiles` order wins.
@@ -277,6 +323,7 @@ pub fn resolve_options(profile: &Profile, dir: &Path) -> BTreeMap<String, Vec<St
                 OptionsSource::Fixed(v) => v.clone(),
                 OptionsSource::SpringProfiles => spring_profiles(dir),
                 OptionsSource::Jdks => jdks(),
+                OptionsSource::PythonEnvs => python_envs(dir),
                 OptionsSource::PackageManagers => {
                     ["bun", "pnpm", "yarn", "npm"].iter().map(|s| s.to_string()).collect()
                 }
