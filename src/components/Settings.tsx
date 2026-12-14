@@ -61,6 +61,7 @@ export default function Settings({ app, config, apps, profile, running, states, 
       </label>
 
       <h3>{profile.name} launch settings</h3>
+      {profile.id === "custom" && <CustomCommandEditor config={config} options={options} onValue={set} />}
       {profile.fields.map((f) => (
         <FieldEditor
           key={f.key}
@@ -167,9 +168,11 @@ function FieldEditor({ field: f, config, apps, states, running, value, options, 
       <label className="field">
         <span>{f.label}</span>
         <select value={typeof value === "string" ? value : ""} onChange={(e) => onValue(e.target.value || null)}>
-          <option value="">{f.key === "jdk" ? "Default (from PATH / JAVA_HOME)" : "Auto-detect"}</option>
+          <option value="">
+            {f.key === "jdk" ? "Default (from PATH / JAVA_HOME)" : f.key === "python" ? "Auto (detected .venv for Python kinds, else PATH)" : "Auto-detect"}
+          </option>
           {options.map((o) => (
-            <option key={o} value={o}>{basename(o)}</option>
+            <option key={o} value={o}>{f.key === "python" ? o : basename(o)}</option>
           ))}
         </select>
       </label>
@@ -199,6 +202,56 @@ function FieldEditor({ field: f, config, apps, states, running, value, options, 
       <span>{f.label}</span>
       <input value={typeof value === "string" ? value : ""} onChange={(e) => onValue(e.target.value)} />
     </label>
+  );
+}
+
+const KINDS: { id: string; label: string; hint: string; placeholder: string }[] = [
+  { id: "command", label: "Generic command", hint: "Program and arguments; quotes group words. Shell operators (&&, |) are not interpreted.", placeholder: "uvicorn app.main:app --reload" },
+  { id: "python-module", label: "Python module (python -m)", hint: "Runs python -u -m <module> in the working folder.", placeholder: "quantengine.worker" },
+  { id: "python-script", label: "Python script", hint: "Runs python -u <script> in the working folder.", placeholder: "scripts/worker.py" },
+  { id: "package-script", label: "Package script (npm / pnpm / yarn / bun)", hint: "Runs <package manager> run <script>; the manager is detected from the lockfile.", placeholder: "worker" },
+];
+
+function CustomCommandEditor({ config, options, onValue }: { config: LaunchConfig; options: Record<string, string[]>; onValue: (k: string, v: unknown) => void }) {
+  const str = (k: string) => (typeof config.values[k] === "string" ? (config.values[k] as string) : "");
+  const kind = KINDS.find((k) => k.id === (str("kind") || "command")) ?? KINDS[0];
+  const venvs = options["python"] ?? [];
+  return (
+    <>
+      <label className="field">
+        <span>Preset</span>
+        <select value={kind.id} onChange={(e) => onValue("kind", e.target.value)}>
+          {KINDS.map((k) => (
+            <option key={k.id} value={k.id}>{k.label}</option>
+          ))}
+        </select>
+        <small className="muted">{kind.hint}</small>
+      </label>
+      <label className="field">
+        <span>{kind.id === "command" ? "Command line" : kind.id === "python-module" ? "Module" : kind.id === "python-script" ? "Script" : "Script name"}</span>
+        <input value={str("command")} placeholder={kind.placeholder} spellCheck={false} onChange={(e) => onValue("command", e.target.value)} />
+      </label>
+      {kind.id !== "command" && (
+        <label className="field">
+          <span>Arguments (optional)</span>
+          <input value={str("args")} spellCheck={false} onChange={(e) => onValue("args", e.target.value)} />
+        </label>
+      )}
+      {kind.id === "package-script" && (
+        <label className="field">
+          <span>Package manager</span>
+          <select value={str("pm")} onChange={(e) => onValue("pm", e.target.value || null)}>
+            <option value="">Auto-detect from lockfile</option>
+            {["bun", "pnpm", "yarn", "npm"].map((o) => (
+              <option key={o} value={o}>{o}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {kind.id.startsWith("python") && venvs.length === 0 && !str("python") && (
+        <small className="muted">No .venv found in the working folder or its parents; python from PATH is used.</small>
+      )}
+    </>
   );
 }
 

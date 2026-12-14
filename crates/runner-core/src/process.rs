@@ -1,6 +1,7 @@
 //! Process management: one pseudo-terminal per running app, output streaming,
 //! ready/URL detection, graceful stop with forced process-tree kill.
 
+use crate::job::Job;
 use crate::launch::LaunchSpec;
 use anyhow::{anyhow, Result};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -50,6 +51,8 @@ struct Run {
     /// Held so the pseudo-terminal stays open while the app runs.
     _master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// Windows job holding the whole process tree; dropping it kills any leftovers.
+    job: Option<Job>,
 }
 
 #[derive(Default)]
@@ -196,6 +199,10 @@ impl Manager {
         let writer = pair.master.take_writer()?;
         let pid = child.process_id();
         let killer = child.clone_killer();
+        #[cfg(windows)]
+        let job = Job::adopt(child.as_raw_handle());
+        #[cfg(not(windows))]
+        let job: Option<Job> = None;
 
         let gen = {
             let mut g = self.inner.lock().unwrap();
@@ -212,6 +219,7 @@ impl Manager {
                     writer,
                     _master: pair.master,
                     killer,
+                    job,
                 },
             );
             gen
@@ -317,6 +325,9 @@ impl Manager {
             }
             let mut g = m.inner.lock().unwrap();
             if let Some(run) = g.runs.get_mut(&id).filter(|r| r.gen == gen) {
+                if let Some(job) = &run.job {
+                    job.terminate();
+                }
                 let _ = run.killer.kill();
             }
         });

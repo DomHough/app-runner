@@ -33,6 +33,8 @@ pub enum OptionsSource {
     Jdks,
     /// bun / pnpm / yarn / npm.
     PackageManagers,
+    /// Python virtual environments (`.venv`, `venv`, ...) in the folder or a parent.
+    PythonEnvs,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +62,9 @@ pub enum Launcher {
     /// Runs `<package manager> run <script>`; manager comes from the `pm` field or lockfile.
     Node { script: String },
     Custom { program: String, args: Vec<String> },
+    /// User-entered command, see `launch::custom_command`: a command line, a Python
+    /// module/script or a package script, chosen by the configuration's `kind` value.
+    CustomCommand,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
