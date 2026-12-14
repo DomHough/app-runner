@@ -138,3 +138,17 @@ button.link { background: none; border: none; padding: 0; color: inherit; cursor
 .console-bar .error { color: #f0524f; }
 .update-log { background: #0b0d10; border: 1px solid var(--border); border-radius: 6px; padding: 8px; height: 240px; overflow: auto; font: 11px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; margin: 8px 0 0; }
 .modal .error { color: #f0524f; }
+
+/* ports matrix */
+.topbar button.tab-active { border-color: var(--accent, #4c8dff); }
+.conflict-badge { border-color: var(--red); color: var(--red); margin-left: 6px; }
+.ports-view { padding: 16px; overflow: auto; flex: 1; }
+.ports-head { display: flex; align-items: center; gap: 10px; }
+.ports-head h2 { margin: 0; }
+.ports-view .muted { color: var(--muted); }
+.ports-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.ports-table th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.ports-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.ports-table td.port { font-family: monospace; font-weight: 600; }
+.ports-table tr.has-conflict { background: rgba(255, 80, 80, .08); }
+.conflict-text { color: var(--red); }

@@ -7,6 +7,7 @@ use runner_core::docker::{self, DockerStatus};
 use runner_core::git::{self, GitInfo};
 use runner_core::launch::{self, LaunchSpec};
 use runner_core::model::{App, Config, Group, LaunchConfig, Profile};
+use runner_core::portmap::{self, Input as PortInput, Kind as PortKind, Row as PortRow};
 use runner_core::ports;
 use runner_core::host::{self, ConnectError, HostOptions, RemoteManager};
 use runner_core::process::{Manager, Runner, Sink, StateEvent};
@@ -315,6 +316,57 @@ async fn git_pull(ctx: State<'_, Ctx>, id: String) -> Res<String> {
     let path = app_path(&ctx, &id, false)?;
     let generated = ctx.config.lock().unwrap().generated_file_patterns.clone();
     blocking(move || git::pull_ff(&path, &generated)).await?
+}
+
+/// Ports matrix: declared and actual ports of every launch configuration and compose service.
+#[tauri::command]
+async fn ports_overview(ctx: State<'_, Ctx>) -> Res<Vec<PortRow>> {
+    let cfg = ctx.config.lock().unwrap().clone();
+    let profiles = ctx.profiles.clone();
+    let manager = ctx.manager.clone();
+    blocking(move || {
+        let mut inputs = Vec::new();
+        let mut seen_compose = std::collections::HashSet::new();
+        for app in &cfg.apps {
+            let root = PathBuf::from(&app.path);
+            for lc in &app.configs {
+                let dir = lc.dir(&app.path);
+                let spec = profiles
+                    .iter()
+                    .find(|p| p.id == lc.profile_id)
+                    .and_then(|p| launch::build(app, lc, p, cfg!(windows)).ok());
+                let found = spec.as_ref().and_then(|s| portmap::declared(&s.env, &s.args, &dir));
+                inputs.push(PortInput {
+                    id: lc.id.clone(),
+                    app: app.name.clone(),
+                    name: lc.name.clone(),
+                    kind: PortKind::App,
+                    port: found.as_ref().map(|f| f.0),
+                    source: found.map(|f| f.1),
+                    running: manager.is_active(&lc.id),
+                    pid: manager.pid(&lc.id),
+                });
+                if let Some(file) = portmap::compose_for(&root, &dir) {
+                    if seen_compose.insert(file.clone()) {
+                        for (service, port) in portmap::compose_ports(&file) {
+                            inputs.push(PortInput {
+                                id: format!("docker:{}:{service}:{port}", file.display()),
+                                app: app.name.clone(),
+                                name: service,
+                                kind: PortKind::Docker,
+                                port: Some(port),
+                                source: file.file_name().map(|n| n.to_string_lossy().to_string()),
+                                running: false,
+                                pid: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        portmap::analyze(inputs, &portmap::listeners(), &portmap::processes())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -656,7 +708,7 @@ fn main() {
             get_state, add_app, add_config, save_app, remove_app, remove_config, save_group, remove_group,
             config_options, preview_command, port_is_free, free_port, start_config, stop_config, restart_config, start_app,
             stop_app, start_group, stop_group,
-            get_buffer, docker_status, start_docker, compose_info, compose_up, compose_stop,
+            get_buffer, ports_overview, docker_status, start_docker, compose_info, compose_up, compose_stop,
             git_status, git_branches, git_checkout, git_pull,
             update_check, update_start, update_progress, update_restart, host_info, set_background_host, host_kill_stale,
             open_shell, write_shell, resize_shell, close_shell

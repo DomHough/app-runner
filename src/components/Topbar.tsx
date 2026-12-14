@@ -4,12 +4,16 @@ import { useUpdate } from "../useUpdate";
 import UpdateDialog from "./UpdateDialog";
 
 interface Props {
+  view: "apps" | "ports";
+  onView: (v: "apps" | "ports") => void;
+  /** Number of port conflicts. */
+  conflicts: number;
   status: DockerStatus | null;
   starting: boolean;
   onStart: () => void;
 }
 
-export default function Topbar({ status, starting, onStart }: Props) {
+export default function Topbar({ view, onView, conflicts, status, starting, onStart }: Props) {
   const running = status === "running";
   const dot = running ? "running" : starting ? "starting" : status === "missing" ? "crashed" : "stopped";
   const text = running
@@ -35,6 +39,13 @@ export default function Topbar({ status, starting, onStart }: Props) {
   return (
     <div className="topbar">
       <span className="brand">App Runner</span>
+      <button
+        className={view === "ports" ? "tab-active" : ""}
+        onClick={() => onView(view === "ports" ? "apps" : "ports")}
+        title="Which ports every app uses, and where they clash"
+      >
+        Ports{conflicts > 0 && <span className="badge conflict-badge" title={`${conflicts} port conflict(s)`}>{conflicts}</span>}
+      </button>
       <span className="grow" />
       {host?.notice && <span className="error" title={host.notice}>Background host unavailable</span>}
       {host?.stale && (
