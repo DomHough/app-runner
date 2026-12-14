@@ -160,6 +160,10 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !seen.contains("42") && std::time::Instant::now() < deadline {
             if let Ok(s) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                // ConPTY asks for the cursor position and waits; a real terminal (xterm.js) answers.
+                if s.contains("\x1b[6n") {
+                    m.write("t1", "\x1b[1;1R").unwrap();
+                }
                 seen.push_str(&s);
             }
         }
