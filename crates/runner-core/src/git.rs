@@ -122,7 +122,7 @@ pub fn status(dir: &Path, fetch: bool, fetch_limit: Duration) -> GitInfo {
             info.branch = ok_text(dir, &["rev-parse", "--short", "HEAD"]).filter(|h| !h.is_empty());
         }
     }
-    info.dirty = ok_text(dir, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()).unwrap_or(false);
+    info.dirty = !changed_files(dir).is_empty();
 
     if fetch {
         info.fetch_failed = !matches!(git(dir, &["fetch", "--quiet"], fetch_limit), Out::Done { ok: true, .. });
@@ -163,8 +163,32 @@ pub fn branches(dir: &Path) -> Branches {
     Branches { current, local, remote }
 }
 
-fn has_changes(dir: &Path) -> bool {
-    ok_text(dir, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()).unwrap_or(false)
+/// Tracked files whose content really differs from HEAD (staged or not).
+/// Matches what would block a pull or checkout, so it ignores untracked files,
+/// submodule state, file-mode bits and CR/LF-only differences (a Windows checkout
+/// without autocrlf shows every file as modified in `git status`), and refreshes
+/// the index first so stale stat data cannot report phantom changes.
+fn changed_files(dir: &Path) -> Vec<String> {
+    let _ = git(dir, &["update-index", "-q", "--refresh"], Duration::from_secs(20));
+    let args = ["-c", "core.filemode=false", "diff", "HEAD", "--numstat", "-z", "--no-renames", "--ignore-submodules=all", "--ignore-cr-at-eol"];
+    match git(dir, &args, Duration::from_secs(20)) {
+        Out::Done { ok: true, stdout, .. } => parse_numstat_z(&stdout),
+        _ => Vec::new(),
+    }
+}
+
+/// Paths from `git diff --numstat -z --no-renames` output (`added\tdeleted\tpath\0` records).
+fn parse_numstat_z(s: &str) -> Vec<String> {
+    s.split('\0').filter(|r| !r.is_empty()).filter_map(|r| r.splitn(3, '\t').nth(2)).map(str::to_string).collect()
+}
+
+fn describe_changes(files: &[String]) -> String {
+    const MAX: usize = 5;
+    let mut shown = files.iter().take(MAX).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > MAX {
+        shown.push_str(&format!(" and {} more", files.len() - MAX));
+    }
+    shown
 }
 
 fn failure(out: Out, what: &str) -> String {
@@ -185,8 +209,9 @@ pub fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
     if branch.starts_with('-') {
         return Err("invalid branch name".into());
     }
-    if has_changes(dir) {
-        return Err("You have uncommitted changes. Commit or stash them before switching branches.".into());
+    let files = changed_files(dir);
+    if !files.is_empty() {
+        return Err(format!("You have uncommitted changes ({}). Commit or stash them before switching branches.", describe_changes(&files)));
     }
     let b = branches(dir);
     let out = if b.remote.iter().any(|r| r == branch) {
@@ -205,8 +230,9 @@ pub fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
 
 /// Fast-forward pull of the current branch; never creates merge commits or rebases.
 pub fn pull_ff(dir: &Path) -> Result<String, String> {
-    if has_changes(dir) {
-        return Err("You have uncommitted changes. Commit or stash them before pulling.".into());
+    let files = changed_files(dir);
+    if !files.is_empty() {
+        return Err(format!("You have uncommitted changes ({}). Commit or stash them before pulling.", describe_changes(&files)));
     }
     match git(dir, &["pull", "--ff-only"], Duration::from_secs(90)) {
         Out::Done { ok: true, stdout, .. } => Ok(stdout.trim().to_string()),
@@ -227,6 +253,29 @@ mod tests {
         std::fs::write(dir.join(name), name).unwrap();
         run(dir, &["add", "."]);
         run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name]);
+    }
+
+    #[test]
+    fn numstat_paths_parse() {
+        assert_eq!(parse_numstat_z("1\t2\ta b.txt\0-\t-\tbin\0"), vec!["a b.txt", "bin"]);
+        assert!(parse_numstat_z("").is_empty());
+    }
+
+    #[test]
+    fn crlf_only_and_untracked_are_not_changes_but_real_edits_are() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        run(d, &["init", "-q", "-b", "main"]);
+        run(d, &["config", "core.autocrlf", "false"]);
+        commit(d, "one");
+        std::fs::write(d.join("new.txt"), "x").unwrap(); // untracked
+        std::fs::write(d.join("lines"), "a\nb\n").unwrap();
+        run(d, &["add", "lines"]);
+        run(d, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lines"]);
+        std::fs::write(d.join("lines"), "a\r\nb\r\n").unwrap();
+        assert!(changed_files(d).is_empty(), "{:?}", changed_files(d));
+        std::fs::write(d.join("lines"), "a\r\nc\r\n").unwrap();
+        assert_eq!(changed_files(d), vec!["lines"]);
     }
 
     #[test]
