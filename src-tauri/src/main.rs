@@ -181,10 +181,10 @@ async fn git_checkout(ctx: State<'_, Ctx>, id: String, branch: String) -> Res<()
     blocking(move || git::checkout(&path, &branch)).await?
 }
 
-/// Fast-forward-only pull.
+/// Fast-forward-only pull. Allowed while configs run: hot-reloading apps pick the changes up.
 #[tauri::command]
 async fn git_pull(ctx: State<'_, Ctx>, id: String) -> Res<String> {
-    let path = app_path(&ctx, &id, true)?;
+    let path = app_path(&ctx, &id, false)?;
     blocking(move || git::pull_ff(&path)).await?
 }
 
