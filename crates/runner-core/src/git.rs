@@ -241,15 +241,57 @@ pub fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
     }
 }
 
-/// Fast-forward pull of the current branch; never creates merge commits or rebases.
-pub fn pull_ff(dir: &Path) -> Result<String, String> {
-    let files = changed_files(dir);
-    if !files.is_empty() {
-        return Err(format!("You have uncommitted changes ({}). Commit or stash them before pulling.", describe_changes(&files)));
+fn names_z(dir: &Path, args: &[&str]) -> Vec<String> {
+    match git(dir, args, Duration::from_secs(20)) {
+        Out::Done { ok: true, stdout, .. } => stdout.split('\0').filter(|r| !r.is_empty()).map(str::to_string).collect(),
+        _ => Vec::new(),
     }
-    match git(dir, &["pull", "--ff-only"], Duration::from_secs(90)) {
-        Out::Done { ok: true, stdout, .. } => Ok(stdout.trim().to_string()),
-        o => Err(failure(o, "pull")),
+}
+
+/// Fast-forward pull of the current branch; never creates merge commits or rebases.
+///
+/// Local state is handled so git itself never aborts with "would be overwritten":
+/// * files that differ from HEAD only in line endings are reset when the incoming
+///   commits touch them (nothing of value is lost);
+/// * real local edits to files the pull also changes are stashed, the pull is done
+///   and the edits are re-applied (`--autostash`). If re-applying conflicts, the
+///   edits stay safe in the stash and the message names the files.
+/// Real uncommitted work is never discarded.
+pub fn pull_ff(dir: &Path) -> Result<String, String> {
+    // Bring in the new commits first so we know which files the pull will touch.
+    if let Out::Done { ok: false, .. } | Out::TimedOut = git(dir, &["fetch", "--quiet"], Duration::from_secs(60)) {
+        return Err("Could not reach the remote (fetch failed).".into());
+    }
+    let real = changed_files(dir);
+    let incoming = names_z(dir, &["diff", "--name-only", "-z", "--no-renames", "HEAD", "@{u}"]);
+    let raw = names_z(dir, &["-c", "core.filemode=false", "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD"]);
+    // Dirty by raw diff but not by content: line-ending noise.
+    for f in raw.iter().filter(|f| !real.contains(f) && incoming.contains(f)) {
+        let _ = git(dir, &["checkout", "-q", "HEAD", "--", f], Duration::from_secs(20));
+    }
+    let overlap: Vec<String> = real.iter().filter(|f| incoming.contains(f)).cloned().collect();
+    let mut args = vec!["pull", "--ff-only"];
+    if !overlap.is_empty() {
+        args.push("--autostash");
+    }
+    match git(dir, &args, Duration::from_secs(90)) {
+        Out::Done { ok: true, stdout, stderr } => {
+            let all = format!("{stdout}\n{stderr}");
+            if all.contains("conflict") || all.contains("safe in the stash") {
+                return Err(format!(
+                    "Pulled, but your local edits to {} could not be re-applied cleanly. They are saved in the git stash (git stash list); resolve the conflicts in the working tree or run `git stash pop` later.",
+                    describe_changes(&overlap)
+                ));
+            }
+            Ok(stdout.trim().to_string())
+        }
+        o => {
+            let msg = failure(o, "pull");
+            if msg.contains("would be overwritten") {
+                return Err(format!("The pull would overwrite local files ({}). Commit, stash or move them first.\n{}", describe_changes(&overlap), msg));
+            }
+            Err(msg)
+        }
     }
 }
 
@@ -289,6 +331,51 @@ mod tests {
         assert!(changed_files(d).is_empty(), "{:?}", changed_files(d));
         std::fs::write(d.join("lines"), "a\r\nc\r\n").unwrap();
         assert_eq!(changed_files(d), vec!["lines"]);
+    }
+
+    #[test]
+    fn pull_handles_crlf_and_regenerated_files() {
+        let t = tempfile::tempdir().unwrap();
+        let origin = t.path().join("origin.git");
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        run(t.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        run(&a, &["init", "-q", "-b", "main"]);
+        run(&a, &["config", "core.autocrlf", "false"]);
+        std::fs::write(a.join("crlf.txt"), "a\nb\n").unwrap();
+        std::fs::write(a.join("routeTree.gen.ts"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+        std::fs::write(a.join("other.txt"), "o\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        run(&a, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run(&a, &["push", "-q", "-u", "origin", "main"]);
+        run(t.path(), &["clone", "-q", origin.to_str().unwrap(), b.to_str().unwrap()]);
+        run(&b, &["config", "core.autocrlf", "false"]);
+
+        // Upstream changes both files.
+        std::fs::write(a.join("crlf.txt"), "a\nb\nc\n").unwrap();
+        std::fs::write(a.join("routeTree.gen.ts"), "1\n2\n3\n4\n5\n6\n7\nEIGHT\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "up"]);
+        run(&a, &["push", "-q"]);
+
+        // Local: CRLF-only change on one, real regenerated edit (far from upstream's hunk) on the other.
+        std::fs::write(b.join("crlf.txt"), "a\r\nb\r\n").unwrap();
+        std::fs::write(b.join("routeTree.gen.ts"), "ONE\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+        pull_ff(&b).unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("crlf.txt")).unwrap(), "a\nb\nc\n");
+        assert_eq!(std::fs::read_to_string(b.join("routeTree.gen.ts")).unwrap(), "ONE\n2\n3\n4\n5\n6\n7\nEIGHT\n");
+
+        // Conflicting real edit: reported, nothing lost.
+        std::fs::write(a.join("other.txt"), "upstream\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "up2"]);
+        run(&a, &["push", "-q"]);
+        std::fs::write(b.join("other.txt"), "mine\n").unwrap();
+        let e = pull_ff(&b).unwrap_err();
+        assert!(e.contains("other.txt") && e.contains("stash"), "{e}");
+        let stash = ok_text(&b, &["stash", "list"]).unwrap();
+        assert!(stash.contains("autostash") || std::fs::read_to_string(b.join("other.txt")).unwrap().contains("mine"), "{stash}");
     }
 
     #[test]
