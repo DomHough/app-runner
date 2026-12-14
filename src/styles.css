@@ -114,7 +114,12 @@ small, .muted { color: var(--muted); }
 .link-btn { background: none; border: none; padding: 0 4px; color: var(--muted); cursor: pointer; }
 .link-btn:hover:not(:disabled) { color: var(--text); }
 .git-select { font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 1px 4px; max-width: 220px; }
-.git-pull { font-size: 12px; padding: 0 8px; }
+.git-pull { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 1px 10px; background: var(--accent); border-color: var(--accent); color: #fff; border-radius: 10px; }
+.git-pull:hover:not(:disabled) { background: #4a85f5; }
+.git-pull:disabled { opacity: 1; cursor: default; }
+.git-pull.pulling { background: #2c4f95; border-color: #2c4f95; }
+.git-spin { width: 9px; height: 9px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: gitspin .7s linear infinite; }
+@keyframes gitspin { to { transform: rotate(360deg); } }
 
 .pp { position: relative; display: inline-block; }
 .pp-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
