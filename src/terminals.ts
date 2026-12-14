@@ -16,7 +16,7 @@ export interface Console {
 }
 
 // IntelliJ-like dark console palette.
-const theme = {
+export const termTheme = {
   background: "#1e1f22",
   foreground: "#bcbec4",
   cursor: "#1e1f22",
@@ -60,7 +60,7 @@ export function getConsole(id: string): Console {
   let c = consoles.get(id);
   if (!c) {
     const term = new Terminal({
-      theme,
+      theme: termTheme,
       disableStdin: true,
       cursorBlink: false,
       cursorStyle: "bar",

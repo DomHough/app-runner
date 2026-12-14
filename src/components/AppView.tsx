@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { combinedState, isActive, type App, type LaunchConfig, type Profile, type StateEvent } from "../api";
 import ConsoleView from "./ConsoleView";
+import ShellView from "./ShellView";
 import Settings from "./Settings";
 import ComposePanel from "./ComposePanel";
 import type { useDocker } from "../useDocker";
@@ -32,8 +33,10 @@ interface Props {
 }
 
 export default function AppView(p: Props) {
-  const [tab, setTab] = useState<"console" | "settings">("console");
+  const [tab, setTab] = useState<"console" | "terminal" | "settings">("console");
   const [adding, setAdding] = useState(false);
+  // Config whose folder the one-off terminal is open in; the shell stays alive while other tabs are shown.
+  const [shellFor, setShellFor] = useState<string | null>(null);
   const [draft, setDraft] = useState(p.app);
   const git = useGit(p.app.id);
 
@@ -133,12 +136,18 @@ export default function AppView(p: Props) {
       )}
       <nav className="tabs">
         <button className={tab === "console" ? "active" : ""} onClick={() => setTab("console")}>Console</button>
+        <button className={tab === "terminal" ? "active" : ""} onClick={() => { setTab("terminal"); if (!shellFor && config) setShellFor(config.id); }} title="Open a one-off terminal in this app's folder">Terminal</button>
         <button className={tab === "settings" ? "active" : ""} onClick={() => setTab("settings")}>Settings</button>
       </nav>
       <div className="tab-body">
+        {shellFor && (
+          <div className="shell-pane" style={{ display: tab === "terminal" ? "flex" : "none" }}>
+            <ShellView key={shellFor} appId={draft.id} configId={shellFor} onClose={() => { setShellFor(null); setTab("console"); }} />
+          </div>
+        )}
         {!config ? (
           <p className="note">This app has no launch configurations. Use + to add one.</p>
-        ) : tab === "console" ? (
+        ) : tab === "terminal" ? null : tab === "console" ? (
           <ConsoleView appId={config.id} />
         ) : profile ? (
           <Settings
