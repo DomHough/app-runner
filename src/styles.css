@@ -75,7 +75,7 @@ small, .muted { color: var(--muted); }
 .env input { width: 320px; }
 .danger-zone { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 12px; align-items: center; }
 
-.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; }
+.modal-backdrop { position: fixed; z-index: 1000; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; }
 .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 18px; width: 440px; max-height: 80vh; overflow: auto; }
 .modal h2 { margin-top: 0; }
 .checklist { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; padding: 8px; }
