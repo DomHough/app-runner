@@ -36,7 +36,7 @@ pub fn check() -> UpdateInfo {
 
 #[derive(Serialize)]
 pub struct Progress {
-    /// idle | building | ready | installing | failed | done
+    /// idle | building | ready | installing | failed | done | cancelled | cancelled
     pub phase: String,
     pub log: String,
 }
@@ -47,6 +47,11 @@ pub fn progress(dir: &Path) -> Progress {
     let log = if log.len() > 20_000 { log[log.len() - 20_000..].to_string() } else { log };
     // A leftover "building" with no helper is indistinguishable here, so the UI only polls after starting.
     Progress { phase: if phase.is_empty() { "idle".into() } else { phase }, log }
+}
+
+/// Tells the waiting helper to install: it only proceeds once this file exists and the launcher is gone.
+pub fn approve(dir: &Path) -> Result<(), String> {
+    std::fs::write(dir.join("update.go"), "go").map_err(|e| e.to_string())
 }
 
 pub fn start(dir: &Path) -> Result<(), String> {
@@ -65,6 +70,7 @@ pub fn start(dir: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let script = dir.join("update.ps1");
         std::fs::write(&script, SCRIPT).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(dir.join("update.go"));
         std::fs::write(dir.join("update.status"), "building").map_err(|e| e.to_string())?;
         std::fs::write(dir.join("update.log"), "").map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;

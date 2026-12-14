@@ -89,7 +89,7 @@ export interface UpdateInfo {
 }
 
 export interface UpdateProgress {
-  phase: "idle" | "building" | "ready" | "installing" | "failed" | "done";
+  phase: "idle" | "building" | "ready" | "installing" | "failed" | "done" | "cancelled";
   log: string;
 }
 

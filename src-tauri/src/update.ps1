@@ -13,6 +13,7 @@ function Step($title, $cmd) {
   if ($LASTEXITCODE -ne 0) { throw "$title failed (exit code $LASTEXITCODE)" }
 }
 try {
+  Remove-Item (Join-Path $Dir 'update.go') -ErrorAction SilentlyContinue
   Set-Content -Path $log -Value "Update started $(Get-Date)" -Encoding utf8
   Status 'building'
   $branch = (git -C $Src rev-parse --abbrev-ref HEAD).Trim()
@@ -27,6 +28,14 @@ try {
   if (-not $installer) { throw 'Build finished but no installer was found.' }
   Log "Built $($installer.Name)"
   Status 'ready'
+  # Install only after the launcher's restart button writes update.go. If the launcher quits any
+  # other way (including "Later" followed by a normal quit), do nothing.
+  $go = Join-Path $Dir 'update.go'
+  while (-not (Test-Path $go)) {
+    if (-not (Get-Process -Id $LauncherPid -ErrorAction SilentlyContinue)) { Status 'cancelled'; exit 0 }
+    Start-Sleep -Milliseconds 500
+  }
+  Remove-Item $go -ErrorAction SilentlyContinue
   Wait-Process -Id $LauncherPid -ErrorAction SilentlyContinue
   Status 'installing'
   Log "Installing..."

@@ -7,6 +7,12 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
   const logRef = useRef<HTMLPreElement>(null);
   const started = p !== null;
 
+  // Reopening the dialog while a build runs or is waiting for the restart click resumes it.
+  useEffect(() => {
+    api.updateProgress().then((q) => {
+      if (q.phase === "building" || q.phase === "ready") setP(q);
+    }).catch(() => {});
+  }, []);
   useEffect(() => {
     if (!started) return;
     const t = setInterval(() => api.updateProgress().then(setP).catch(() => {}), 1000);
@@ -42,14 +48,14 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
           </>
         )}
         {phase === "building" && <p>Building… this can take a few minutes.</p>}
-        {phase === "ready" && <p>Build finished. Restart to install it. Running apps will be stopped.</p>}
+        {phase === "ready" && <p>Build finished. It installs only when you restart here; closing the launcher any other way discards it. Running apps will be stopped.</p>}
         {phase === "installing" && <p>Installing; the launcher reopens automatically.</p>}
         {phase === "failed" && <p className="error">The update failed. The current version is unchanged.</p>}
         {error && <p className="error">{error}</p>}
         {started && <pre ref={logRef} className="update-log">{p.log || "Starting…"}</pre>}
         <div className="modal-actions">
           {!started && <button className="primary" onClick={start}>Build update</button>}
-          {phase === "ready" && <button className="primary" onClick={() => api.updateRestart()}>Stop apps and restart</button>}
+          {phase === "ready" && <button className="primary" onClick={() => api.updateRestart().catch((e) => setError(String(e)))}>Stop apps and restart</button>}
           {phase === "failed" && <button onClick={start}>Retry</button>}
           <span className="grow" />
           {!busy && <button onClick={onClose}>{phase === "ready" ? "Later" : "Close"}</button>}
