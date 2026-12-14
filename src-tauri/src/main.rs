@@ -228,7 +228,8 @@ async fn git_checkout(ctx: State<'_, Ctx>, id: String, branch: String) -> Res<()
 #[tauri::command]
 async fn git_pull(ctx: State<'_, Ctx>, id: String) -> Res<String> {
     let path = app_path(&ctx, &id, false)?;
-    blocking(move || git::pull_ff(&path)).await?
+    let generated = ctx.config.lock().unwrap().generated_file_patterns.clone();
+    blocking(move || git::pull_ff(&path, &generated)).await?
 }
 
 #[tauri::command]

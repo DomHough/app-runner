@@ -198,11 +198,25 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     #[serde(default)]
     pub apps: Vec<App>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// Glob patterns of generated files (committed but rewritten by dev servers). A pull discards
+    /// their local version instead of being blocked by it. Patterns without `/` match the file name.
+    #[serde(default = "default_generated")]
+    pub generated_file_patterns: Vec<String>,
+}
+
+pub fn default_generated() -> Vec<String> {
+    vec!["routeTree.gen.ts".into(), "*.gen.ts".into()]
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { apps: vec![], groups: vec![], generated_file_patterns: default_generated() }
+    }
 }

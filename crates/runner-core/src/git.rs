@@ -248,6 +248,48 @@ fn names_z(dir: &Path, args: &[&str]) -> Vec<String> {
     }
 }
 
+/// Whether `path` matches one of the glob patterns (`*` and `?`). A pattern without a `/`
+/// is matched against the file name, so `*.gen.ts` covers every folder.
+pub fn is_generated(path: &str, patterns: &[String]) -> bool {
+    let path = path.replace('\\', "/");
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    patterns.iter().any(|p| {
+        let p = p.trim();
+        !p.is_empty() && glob(p.as_bytes(), if p.contains('/') { path.as_bytes() } else { name.as_bytes() })
+    })
+}
+
+fn glob(p: &[u8], s: &[u8]) -> bool {
+    match p.split_first() {
+        None => s.is_empty(),
+        Some((b'*', rest)) => (0..=s.len()).any(|i| glob(rest, &s[i..])),
+        Some((b'?', rest)) => !s.is_empty() && glob(rest, &s[1..]),
+        Some((c, rest)) => s.first() == Some(c) && glob(rest, &s[1..]),
+    }
+}
+
+fn discard_generated<'a>(dir: &Path, files: impl Iterator<Item = &'a String>) {
+    for f in files {
+        let _ = git(dir, &["checkout", "-q", "HEAD", "--", f], Duration::from_secs(20));
+    }
+}
+
+/// File names from git's "Your local changes to the following files would be overwritten" message.
+fn overwritten_files(msg: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut on = false;
+    for l in msg.lines() {
+        if l.contains("would be overwritten") {
+            on = true;
+        } else if on && (l.starts_with('\t') || l.starts_with("    ")) {
+            out.push(l.trim().to_string());
+        } else if on {
+            on = false;
+        }
+    }
+    out
+}
+
 /// Fast-forward pull of the current branch; never creates merge commits or rebases.
 ///
 /// Local state is handled so git itself never aborts with "would be overwritten":
@@ -257,13 +299,16 @@ fn names_z(dir: &Path, args: &[&str]) -> Vec<String> {
 ///   and the edits are re-applied (`--autostash`). If re-applying conflicts, the
 ///   edits stay safe in the stash and the message names the files.
 /// Real uncommitted work is never discarded.
-pub fn pull_ff(dir: &Path) -> Result<String, String> {
+pub fn pull_ff(dir: &Path, generated: &[String]) -> Result<String, String> {
     // Bring in the new commits first so we know which files the pull will touch.
     if let Out::Done { ok: false, .. } | Out::TimedOut = git(dir, &["fetch", "--quiet"], Duration::from_secs(60)) {
         return Err("Could not reach the remote (fetch failed).".into());
     }
-    let real = changed_files(dir);
     let incoming = names_z(dir, &["diff", "--name-only", "-z", "--no-renames", "HEAD", "@{u}"]);
+    // Generated files (e.g. routeTree.gen.ts) are rewritten by the dev server: the local copy is
+    // worthless, so drop it and let the pull bring in the upstream version.
+    discard_generated(dir, incoming.iter().filter(|f| is_generated(f, generated)));
+    let real = changed_files(dir);
     let raw = names_z(dir, &["-c", "core.filemode=false", "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD"]);
     // Dirty by raw diff but not by content: line-ending noise.
     for f in raw.iter().filter(|f| !real.contains(f) && incoming.contains(f)) {
@@ -274,7 +319,16 @@ pub fn pull_ff(dir: &Path) -> Result<String, String> {
     if !overlap.is_empty() {
         args.push("--autostash");
     }
-    match git(dir, &args, Duration::from_secs(90)) {
+    let mut out = git(dir, &args, Duration::from_secs(90));
+    // Safety net: if git still refuses because of generated files, discard them and retry once.
+    if let Out::Done { ok: false, stderr, .. } = &out {
+        let blocked = overwritten_files(stderr);
+        if blocked.iter().any(|f| is_generated(f, generated)) {
+            discard_generated(dir, blocked.iter().filter(|f| is_generated(f, generated)));
+            out = git(dir, &args, Duration::from_secs(90));
+        }
+    }
+    match out {
         Out::Done { ok: true, stdout, stderr } => {
             let all = format!("{stdout}\n{stderr}");
             if all.contains("conflict") || all.contains("safe in the stash") {
@@ -288,7 +342,11 @@ pub fn pull_ff(dir: &Path) -> Result<String, String> {
         o => {
             let msg = failure(o, "pull");
             if msg.contains("would be overwritten") {
-                return Err(format!("The pull would overwrite local files ({}). Commit, stash or move them first.\n{}", describe_changes(&overlap), msg));
+                let mut files = overwritten_files(&msg);
+                if files.is_empty() {
+                    files = overlap;
+                }
+                return Err(format!("The pull would overwrite local files ({}). Commit, stash or move them first.\n{}", describe_changes(&files), msg));
             }
             Err(msg)
         }
@@ -362,7 +420,7 @@ mod tests {
         // Local: CRLF-only change on one, real regenerated edit (far from upstream's hunk) on the other.
         std::fs::write(b.join("crlf.txt"), "a\r\nb\r\n").unwrap();
         std::fs::write(b.join("routeTree.gen.ts"), "ONE\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
-        pull_ff(&b).unwrap();
+        pull_ff(&b, &[]).unwrap();
         assert_eq!(std::fs::read_to_string(b.join("crlf.txt")).unwrap(), "a\nb\nc\n");
         assert_eq!(std::fs::read_to_string(b.join("routeTree.gen.ts")).unwrap(), "ONE\n2\n3\n4\n5\n6\n7\nEIGHT\n");
 
@@ -372,10 +430,63 @@ mod tests {
         run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "up2"]);
         run(&a, &["push", "-q"]);
         std::fs::write(b.join("other.txt"), "mine\n").unwrap();
-        let e = pull_ff(&b).unwrap_err();
+        let e = pull_ff(&b, &[]).unwrap_err();
         assert!(e.contains("other.txt") && e.contains("stash"), "{e}");
         let stash = ok_text(&b, &["stash", "list"]).unwrap();
         assert!(stash.contains("autostash") || std::fs::read_to_string(b.join("other.txt")).unwrap().contains("mine"), "{stash}");
+    }
+
+    #[test]
+    fn generated_files_are_discarded_not_blocking() {
+        let t = tempfile::tempdir().unwrap();
+        let origin = t.path().join("origin.git");
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir_all(a.join("frontend/src")).unwrap();
+        run(t.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        run(&a, &["init", "-q", "-b", "main"]);
+        run(&a, &["config", "core.autocrlf", "false"]);
+        std::fs::write(a.join("frontend/src/routeTree.gen.ts"), "a\nb\nc\n").unwrap();
+        std::fs::write(a.join("src.txt"), "s\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        run(&a, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run(&a, &["push", "-q", "-u", "origin", "main"]);
+        run(t.path(), &["clone", "-q", origin.to_str().unwrap(), b.to_str().unwrap()]);
+        run(&b, &["config", "core.autocrlf", "false"]);
+
+        // Upstream rewrites the generated file in the same lines the local copy was regenerated.
+        std::fs::write(a.join("frontend/src/routeTree.gen.ts"), "a\nUP\nc\n").unwrap();
+        std::fs::write(a.join("src.txt"), "upstream\n").unwrap();
+        run(&a, &["add", "."]);
+        run(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "up"]);
+        run(&a, &["push", "-q"]);
+
+        let pats = vec!["*.gen.ts".to_string()];
+        std::fs::write(b.join("frontend/src/routeTree.gen.ts"), "a\r\nLOCAL\r\nc\r\n").unwrap();
+        // Without the pattern the pull is stopped and the message names the file.
+        let e = pull_ff(&b, &[]).unwrap_err();
+        assert!(e.contains("routeTree.gen.ts") && !e.contains("()"), "{e}");
+        run(&b, &["reset", "-q", "--hard", "HEAD~1"]);
+        run(&b, &["stash", "clear"]);
+        std::fs::write(b.join("frontend/src/routeTree.gen.ts"), "a\r\nLOCAL\r\nc\r\n").unwrap();
+        // Real local edit to a source file that the pull also changes is not discarded.
+        pull_ff(&b, &pats).unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("frontend/src/routeTree.gen.ts")).unwrap(), "a\nUP\nc\n");
+        assert_eq!(std::fs::read_to_string(b.join("src.txt")).unwrap(), "upstream\n");
+    }
+
+    #[test]
+    fn glob_matching() {
+        let p = vec!["*.gen.ts".to_string(), "docs/out/*".to_string()];
+        assert!(is_generated("frontend/src/routeTree.gen.ts", &p));
+        assert!(is_generated("docs/out/a.txt", &p));
+        assert!(!is_generated("src/route.ts", &p));
+    }
+
+    #[test]
+    fn overwritten_names_parse() {
+        let m = "error: Your local changes to the following files would be overwritten by merge:\n\ta/b.ts\n\tc.ts\nPlease commit";
+        assert_eq!(overwritten_files(m), vec!["a/b.ts", "c.ts"]);
     }
 
     #[test]
@@ -419,9 +530,9 @@ mod tests {
         assert_eq!((i.ahead, i.behind), (1, 1));
 
         // Fast-forward refuses a diverged branch, then works once ahead is gone.
-        assert!(pull_ff(&b).is_err());
+        assert!(pull_ff(&b, &[]).is_err());
         run(&b, &["reset", "-q", "--hard", "origin/main"]);
-        assert!(pull_ff(&b).is_ok());
+        assert!(pull_ff(&b, &[]).is_ok());
         assert_eq!(remote_head(&b, "main").unwrap(), ok_text(&a, &["rev-parse", "HEAD"]).unwrap());
         assert!(remote_head(&b, "nope").is_err());
 
