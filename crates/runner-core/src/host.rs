@@ -228,6 +228,8 @@ fn serve(stream: TcpStream, hub: &Arc<Hub>, manager: &Manager, quit: &Arc<Atomic
         out.write_all(line(&Msg::Reject { protocol: PROTOCOL, sha: sha.into(), reason }).as_bytes())?;
         return Ok(());
     }
+    // Clear it on the reader's socket too: on Windows a cloned stream keeps its own timeout.
+    reader.get_ref().set_read_timeout(None)?;
     stream.set_read_timeout(None)?;
     let (tx, rx) = channel::<String>();
     let me = hub.attach(tx.clone(), |snapshot| line(&Msg::Welcome { protocol: PROTOCOL, sha: sha.into(), snapshot }));
@@ -332,6 +334,8 @@ fn connect(dir: &Path) -> Result<Attached, ConnectError> {
     }
     match serde_json::from_str::<Msg>(&first) {
         Ok(Msg::Welcome { snapshot, .. }) => {
+            // Clear it on the reader's socket too: on Windows a cloned stream keeps its own timeout.
+            reader.get_ref().set_read_timeout(None).map_err(|e| other(&e))?;
             stream.set_read_timeout(None).map_err(|e| other(&e))?;
             Ok(Attached { stream, reader, snapshot })
         }
@@ -684,6 +688,36 @@ mod tests {
         BufReader::new(s).read_line(&mut reply).unwrap();
         assert!(matches!(serde_json::from_str::<Msg>(&reply).unwrap(), Msg::Reject { .. }));
         let (c, _) = client(dir.path());
+        c.shutdown();
+        host.join().unwrap();
+    }
+}
+
+/// Not process based, so it also runs on Windows: an attached launcher must stay connected through
+/// quiet periods (a leftover read timeout once dropped the connection after 5 s).
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    struct Ignore;
+    impl Sink for Ignore {
+        fn output(&self, _id: &str, _data: &str) {}
+        fn state(&self, _ev: &StateEvent) {}
+    }
+
+    #[test]
+    fn connection_survives_quiet_periods() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = HostOptions { dir: dir.path().to_path_buf(), sha: "test".into(), idle_exit: Duration::from_secs(60) };
+        let host = std::thread::spawn(move || run_host(opts).unwrap());
+        let end = Instant::now() + Duration::from_secs(10);
+        while read_file(dir.path()).is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let c = RemoteManager::attach(dir.path().to_path_buf(), PathBuf::from("unused"), "test".into(), Arc::new(Ignore)).unwrap();
+        std::thread::sleep(Duration::from_secs(7)); // longer than the handshake's 5 s timeout
+        assert!(c.0.conn.lock().unwrap().as_ref().is_some_and(|c| c.alive.load(Ordering::SeqCst)), "connection was dropped");
+        c.call(Request::StopAll, Duration::from_secs(5)).expect("host still answers");
         c.shutdown();
         host.join().unwrap();
     }
