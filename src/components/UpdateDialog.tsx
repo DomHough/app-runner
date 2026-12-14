@@ -8,6 +8,7 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
   const [host, setHost] = useState<HostInfo | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
   const started = p !== null;
+  const [stalled, setStalled] = useState(false);
 
   useEffect(() => {
     api.hostInfo().then(setHost).catch(() => {});
@@ -21,7 +22,19 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
   }, []);
   useEffect(() => {
     if (!started) return;
-    const t = setInterval(() => api.updateProgress().then(setP).catch(() => {}), 1000);
+    const begun = Date.now();
+    const t = setInterval(
+      () =>
+        api
+          .updateProgress()
+          .then((q) => {
+            setP(q);
+            // no output at all after 20 s: the helper never started or can't write its log
+            setStalled(q.phase === "building" && q.log.trim() === "" && Date.now() - begun > 20000);
+          })
+          .catch((e) => setError(`Could not read update progress: ${e}`)),
+      1000,
+    );
     return () => clearInterval(t);
   }, [started]);
   useEffect(() => {
@@ -38,7 +51,7 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
     }
   };
   const phase = p?.phase;
-  const busy = phase === "building" || phase === "installing";
+  const busy = (phase === "building" && !stalled) || phase === "installing";
 
   return createPortal(
     <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
@@ -60,12 +73,18 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
             )}
           </>
         )}
-        {phase === "building" && <p>Building… this can take a few minutes.</p>}
+        {stalled && (
+          <p className="error">
+            The update helper has produced no output after 20 seconds, so it probably failed to start (PowerShell
+            blocked or missing?). Close this and retry; the current version is unchanged.
+          </p>
+        )}
+        {phase === "building" && !stalled && <p>Building… this can take a few minutes.</p>}
         {phase === "ready" && <p>Build finished. It installs only when you restart here; closing the launcher any other way discards it.{host?.active ? " Open terminals are closed either way." : " Running apps will be stopped."}</p>}
         {phase === "installing" && <p>Installing; the launcher reopens automatically.</p>}
         {phase === "failed" && <p className="error">The update failed. The current version is unchanged.</p>}
         {error && <p className="error">{error}</p>}
-        {started && <pre ref={logRef} className="update-log">{p.log || "Starting…"}</pre>}
+        {started && <pre ref={logRef} className="update-log">{p.log || "Waiting for the update helper…"}</pre>}
         <div className="modal-actions">
           {!started && <button className="primary" onClick={start}>Build update</button>}
           {phase === "ready" && host?.active && (
@@ -75,7 +94,7 @@ export default function UpdateDialog({ onClose }: { onClose: () => void }) {
             </>
           )}
           {phase === "ready" && !host?.active && <button className="primary" onClick={() => api.updateRestart(false).catch((e) => setError(String(e)))}>Stop apps and restart</button>}
-          {phase === "failed" && <button onClick={start}>Retry</button>}
+          {(phase === "failed" || phase === "cancelled" || stalled) && <button onClick={start}>Retry</button>}
           <span className="grow" />
           {!busy && <button onClick={onClose}>{phase === "ready" ? "Later" : "Close"}</button>}
         </div>
