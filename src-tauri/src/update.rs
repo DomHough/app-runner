@@ -1,16 +1,68 @@
-//! In-app update: compares the commit this launcher was built from with `master` on origin, and
-//! runs a detached PowerShell helper (update.ps1) that pulls, builds, installs and relaunches.
+//! Download and verify the selected GitHub release using Tauri's native updater.
 
-use runner_core::git;
-use serde::Serialize;
-use std::path::{Path, PathBuf};
+use runner_core::model::ReleaseChannel;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::AppHandle;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub const BUILD_SHA: &str = env!("APP_RUNNER_BUILD_SHA");
-const SCRIPT: &str = include_str!("update.ps1");
+const RELEASES: &str = "https://api.github.com/repos/DomHough/app-runner/releases";
+const DOWNLOADS: &str = "https://github.com/DomHough/app-runner/releases/download";
 
-/// The source checkout this launcher was built from (baked in at compile time).
-pub fn source_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+}
+
+fn release_version(release: &Release, channel: ReleaseChannel) -> Option<Version> {
+    if release.draft || !release.assets.iter().any(|asset| asset.name == "latest.json") {
+        return None;
+    }
+    let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+    let production = version.pre.is_empty() && !release.prerelease;
+    let development = version.pre.as_str() == "dev" && release.prerelease;
+    (production || (channel == ReleaseChannel::Dev && development)).then_some(version)
+}
+
+fn is_update(current: &Version, latest: &Version, channel: ReleaseChannel) -> bool {
+    latest > current || (channel == ReleaseChannel::Prod && !current.pre.is_empty() && latest.pre.is_empty())
+}
+
+async fn latest_release(channel: ReleaseChannel) -> Result<Option<Version>, String> {
+    // Use the same TLS provider as the updater plugin.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .user_agent("AppRunner/updates")
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    // A production release may be buried beneath many development releases. Continue to the next
+    // page when a page contains no eligible versions. Pick the highest version within the page.
+    for page in 1.. {
+        let releases: Vec<Release> = client.get(format!("{RELEASES}?per_page=100&page={page}"))
+            .send().await.map_err(|e| e.to_string())?
+            .error_for_status().map_err(|e| e.to_string())?
+            .json().await.map_err(|e| e.to_string())?;
+        if let Some(version) = releases.iter().filter_map(|release| release_version(release, channel)).max() {
+            return Ok(Some(version));
+        }
+        if releases.len() < 100 {
+            return Ok(None);
+        }
+    }
+    unreachable!()
 }
 
 #[derive(Serialize)]
@@ -20,131 +72,132 @@ pub struct UpdateInfo {
     pub latest: Option<String>,
     pub available: bool,
     pub error: Option<String>,
+    pub channel: ReleaseChannel,
 }
 
-pub fn check() -> UpdateInfo {
-    let current = BUILD_SHA.to_string();
-    let src = source_dir();
-    if current.is_empty() || !src.join(".git").exists() {
-        return UpdateInfo { current, latest: None, available: false, error: Some("Source checkout not found on this machine".into()) };
-    }
-    match git::remote_head(&src, "master") {
-        Ok(latest) => UpdateInfo { available: latest != current, latest: Some(latest), current, error: None },
-        Err(e) => UpdateInfo { current, latest: None, available: false, error: Some(e) },
+pub async fn check(app: &AppHandle, channel: ReleaseChannel) -> UpdateInfo {
+    let current = &app.package_info().version;
+    match latest_release(channel).await {
+        Ok(latest) => UpdateInfo {
+            current: current.to_string(),
+            available: latest.as_ref().is_some_and(|version| is_update(current, version, channel)),
+            latest: latest.map(|version| version.to_string()),
+            error: None,
+            channel,
+        },
+        Err(error) => UpdateInfo { current: current.to_string(), latest: None, available: false, error: Some(error), channel },
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Progress {
-    /// idle | building | ready | installing | failed | done | cancelled | cancelled
-    pub phase: String,
+    pub phase: &'static str,
     pub log: String,
+    pub version: Option<String>,
 }
 
-/// Set once this launcher process has started an update. The helper cancels itself when its
-/// launcher exits, so a "building"/"ready" status left on disk by an earlier process is stale.
-static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn progress(dir: &Path) -> Progress {
-    progress_with(dir, STARTED.load(std::sync::atomic::Ordering::SeqCst))
+struct Prepared {
+    update: Update,
+    bytes: Vec<u8>,
 }
 
-fn progress_with(dir: &Path, started: bool) -> Progress {
-    let phase = std::fs::read_to_string(dir.join("update.status")).map(|s| s.trim().to_string()).unwrap_or_default();
-    // The build tools write in the console code page, not necessarily UTF-8: decode leniently.
-    let bytes = std::fs::read(dir.join("update.log")).unwrap_or_default();
-    let mut log = strip_ansi(&String::from_utf8_lossy(&bytes));
-    if let Some(helper) = std::fs::read(dir.join("update-helper.log")).ok().filter(|b| !b.is_empty()) {
-        log.push_str("\n[helper] ");
-        log.push_str(&String::from_utf8_lossy(&helper));
+struct UpdateState {
+    progress: Progress,
+    prepared: Option<Prepared>,
+}
+
+pub struct Service(Mutex<UpdateState>);
+
+impl Default for Service {
+    fn default() -> Self {
+        Self(Mutex::new(UpdateState { progress: Progress { phase: "idle", log: String::new(), version: None }, prepared: None }))
     }
-    if log.len() > 20_000 {
-        let mut cut = log.len() - 20_000;
-        while !log.is_char_boundary(cut) {
-            cut += 1;
+}
+
+impl Service {
+    pub fn progress(&self) -> Progress {
+        self.0.lock().unwrap().progress.clone()
+    }
+
+    pub fn clear(&self) -> Result<(), String> {
+        let mut state = self.0.lock().unwrap();
+        if matches!(state.progress.phase, "downloading" | "installing") {
+            return Err("An update is in progress".into());
         }
-        log = log[cut..].to_string();
+        state.prepared = None;
+        state.progress = Progress { phase: "idle", log: String::new(), version: None };
+        Ok(())
     }
-    if !started && matches!(phase.as_str(), "building" | "ready") {
-        return Progress { phase: "idle".into(), log: String::new() };
+
+    pub fn begin(&self, version: &str) -> Result<(), String> {
+        let mut state = self.0.lock().unwrap();
+        if matches!(state.progress.phase, "downloading" | "installing") {
+            return Err("An update is already in progress".into());
+        }
+        state.prepared = None;
+        state.progress = Progress { phase: "downloading", log: "Finding the release…".into(), version: Some(version.into()) };
+        Ok(())
     }
-    // A leftover "building" with no helper is indistinguishable here, so the UI only polls after starting.
-    Progress { phase: if phase.is_empty() { "idle".into() } else { phase }, log }
-}
 
-/// Tells the waiting helper to install: it only proceeds once this file exists and the launcher is gone.
-pub fn approve(dir: &Path) -> Result<(), String> {
-    std::fs::write(dir.join("update.go"), "go").map_err(|e| e.to_string())
-}
-
-/// Removes ANSI escape sequences (colours, cursor moves) that the build tools emit.
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' {
-            if it.peek() == Some(&'[') {
-                it.next();
-                for n in it.by_ref() {
-                    if n.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
+    pub async fn download(&self, app: &AppHandle, channel: ReleaseChannel, expected: &str) -> Result<(), String> {
+        let result = self.prepare(app, channel, expected).await;
+        let mut state = self.0.lock().unwrap();
+        match result {
+            Ok(prepared) => {
+                state.progress = Progress { phase: "ready", log: format!("Version {} downloaded and verified.", prepared.update.version), version: Some(prepared.update.version.clone()) };
+                state.prepared = Some(prepared);
+                Ok(())
             }
-        } else {
-            out.push(c);
+            Err(error) => {
+                state.progress = Progress { phase: "failed", log: error.clone(), version: None };
+                Err(error)
+            }
         }
     }
-    out
-}
 
-pub fn start(dir: &Path) -> Result<(), String> {
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        Err("Updating is only supported on Windows".into())
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let src = source_dir();
-        if !src.join(".git").exists() {
-            return Err("Source checkout not found on this machine".into());
+    async fn prepare(&self, app: &AppHandle, channel: ReleaseChannel, expected: &str) -> Result<Prepared, String> {
+        let version = latest_release(channel).await?.ok_or("No release is available for this channel")?;
+        if version.to_string() != expected || !is_update(&app.package_info().version, &version, channel) {
+            return Err("The available release changed. Close this dialog and check again.".into());
         }
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
-        let script = dir.join("update.ps1");
-        std::fs::write(&script, SCRIPT).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(dir.join("update.go"));
-        std::fs::write(dir.join("update.status"), "building").map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("update.log"), "").map_err(|e| e.to_string())?;
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let spawn = |flags: u32| -> std::io::Result<()> {
-            let out = std::fs::File::create(dir.join("update-helper.log"))?;
-            let err = out.try_clone()?;
-            std::process::Command::new("powershell")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(&script)
-                .arg("-LauncherPid").arg(std::process::id().to_string())
-                .arg("-Src").arg(&src)
-                .arg("-Exe").arg(&exe)
-                .arg("-Dir").arg(dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(out)
-                .stderr(err)
-                .creation_flags(flags)
-                .spawn()
-                .map(|_| ())
+        let endpoint = format!("{DOWNLOADS}/v{version}/latest.json").parse().map_err(|_| "Invalid release URL".to_string())?;
+        let expected_version = version.clone();
+        let updater = app.updater_builder()
+            .endpoints(vec![endpoint]).map_err(|e| e.to_string())?
+            .version_comparator(move |current, remote| remote.version == expected_version && is_update(&current, &remote.version, channel))
+            .build().map_err(|e| e.to_string())?;
+        let update = updater.check().await.map_err(|e| e.to_string())?.ok_or("Release manifest does not match the selected update")?;
+        let mut downloaded = 0u64;
+        let bytes = update.download(|chunk, total| {
+            downloaded += chunk as u64;
+            let log = match total {
+                Some(total) => format!("Downloaded {:.1} of {:.1} MB", downloaded as f64 / 1_000_000.0, total as f64 / 1_000_000.0),
+                None => format!("Downloaded {:.1} MB", downloaded as f64 / 1_000_000.0),
+            };
+            self.0.lock().unwrap().progress.log = log;
+        }, || {
+            self.0.lock().unwrap().progress.log = "Verifying the release signature…".into();
+        }).await.map_err(|e| e.to_string())?;
+        Ok(Prepared { update, bytes })
+    }
+
+    pub fn install(&self, expected: &str, stop_apps: impl FnOnce()) -> Result<(), String> {
+        let prepared = {
+            let mut state = self.0.lock().unwrap();
+            if state.prepared.as_ref().map(|p| p.update.version.as_str()) != Some(expected) {
+                return Err("Download and verify the selected update before installing".into());
+            }
+            let prepared = state.prepared.take().unwrap();
+            state.progress = Progress { phase: "installing", log: "Installing the verified release…".into(), version: Some(expected.into()) };
+            prepared
         };
-        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW, plus CREATE_BREAKAWAY_FROM_JOB so the helper
-        // outlives the launcher; some job setups refuse breakaway, so retry without it.
-        // Not DETACHED_PROCESS: with it powershell.exe exits at once without running the script
-        // (found on Windows: update.log stayed empty at "building"). A child process survives its
-        // parent exiting anyway.
-        let base = 0x0000_0200 | 0x0800_0000;
-        spawn(base | 0x0100_0000)
-            .or_else(|_| spawn(base))
-            .map_err(|e| format!("could not start the update helper: {e}"))
+        stop_apps();
+        if let Err(error) = prepared.update.install(&prepared.bytes) {
+            let error = error.to_string();
+            self.0.lock().unwrap().progress = Progress { phase: "failed", log: error.clone(), version: None };
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -152,23 +205,31 @@ pub fn start(dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn strips_ansi_and_keeps_text() {
-        assert_eq!(strip_ansi("\u{1b}[32mok\u{1b}[0m done"), "ok done");
-        assert_eq!(strip_ansi("plain"), "plain");
+    fn release(tag_name: &str, prerelease: bool) -> Release {
+        Release { tag_name: tag_name.into(), draft: false, prerelease, assets: vec![Asset { name: "latest.json".into() }] }
     }
 
     #[test]
-    fn progress_survives_non_utf8_log() {
-        let d = std::env::temp_dir().join(format!("ar-upd-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("update.status"), "building").unwrap();
-        std::fs::write(d.join("update.log"), b"line one\n\xe2\x94 bad byte \xff\nline three").unwrap();
-        let p = progress_with(&d, true);
-        assert_eq!(p.phase, "building");
-        // a "building" left by an earlier launcher process is stale
-        assert_eq!(progress_with(&d, false).phase, "idle");
-        assert!(p.log.contains("line one") && p.log.contains("line three"));
-        std::fs::remove_dir_all(&d).ok();
+    fn production_excludes_development_and_incomplete_releases() {
+        let stable = release("v0.1.2", false);
+        let dev = release("v0.1.3-dev", true);
+        assert!(release_version(&stable, ReleaseChannel::Prod).is_some());
+        assert!(release_version(&dev, ReleaseChannel::Prod).is_none());
+        assert!(release_version(&dev, ReleaseChannel::Dev).is_some());
+        assert!(release_version(&stable, ReleaseChannel::Dev).is_some());
+        assert!(release_version(&release("v0.1.4-dev", false), ReleaseChannel::Dev).is_none());
+        let mut incomplete = release("v0.1.4", false);
+        incomplete.assets.clear();
+        assert!(release_version(&incomplete, ReleaseChannel::Dev).is_none());
+    }
+
+    #[test]
+    fn switching_back_to_production_offers_stable_but_never_downgrades_stable() {
+        let stable = Version::parse("0.1.2").unwrap();
+        let dev = Version::parse("0.1.3-dev").unwrap();
+        assert!(is_update(&dev, &stable, ReleaseChannel::Prod));
+        assert!(!is_update(&dev, &stable, ReleaseChannel::Dev));
+        assert!(!is_update(&stable, &stable, ReleaseChannel::Prod));
+        assert!(is_update(&stable, &dev, ReleaseChannel::Dev));
     }
 }

@@ -1,8 +1,11 @@
 name: CI
 on: [push, pull_request]
 jobs:
-  windows:
-    runs-on: windows-latest
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -11,5 +14,4 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run build
-      - run: cargo test -p runner-core
-      - run: cargo test -p app-runner
+      - run: cargo test --workspace --locked

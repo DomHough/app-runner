@@ -198,6 +198,14 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReleaseChannel {
+    #[default]
+    Prod,
+    Dev,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -213,6 +221,9 @@ pub struct Config {
     /// updates, and are reattached on the next start. Off: apps stop when the launcher closes.
     #[serde(default)]
     pub background_host: bool,
+    /// Development releases are opt-in.
+    #[serde(default)]
+    pub release_channel: ReleaseChannel,
 }
 
 pub fn default_generated() -> Vec<String> {
@@ -221,6 +232,6 @@ pub fn default_generated() -> Vec<String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { apps: vec![], groups: vec![], generated_file_patterns: default_generated(), background_host: false }
+        Config { apps: vec![], groups: vec![], generated_file_patterns: default_generated(), background_host: false, release_channel: ReleaseChannel::Prod }
     }
 }

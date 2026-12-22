@@ -53,6 +53,7 @@ mod tests {
                 wait_for_ready: true,
             }],
             groups: vec![],
+            release_channel: ReleaseChannel::Dev,
             ..Default::default()
         };
         save(dir.path(), &cfg).unwrap();
@@ -73,6 +74,7 @@ mod tests {
         )
         .unwrap();
         let cfg = load(dir.path());
+        assert_eq!(cfg.release_channel, ReleaseChannel::Prod);
         assert!(!dir.path().join("apps.json.corrupt").exists());
         let app = &cfg.apps[0];
         assert_eq!(app.configs.len(), 1);

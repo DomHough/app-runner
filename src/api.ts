@@ -81,7 +81,10 @@ export interface GitBranches {
   remote: string[];
 }
 
+export type ReleaseChannel = "prod" | "dev";
+
 export interface UpdateInfo {
+  channel: ReleaseChannel;
   current: string;
   latest: string | null;
   available: boolean;
@@ -89,8 +92,9 @@ export interface UpdateInfo {
 }
 
 export interface UpdateProgress {
-  phase: "idle" | "building" | "ready" | "installing" | "failed" | "done" | "cancelled";
+  phase: "idle" | "downloading" | "ready" | "installing" | "failed";
   log: string;
+  version: string | null;
 }
 
 export interface HostInfo {
@@ -161,9 +165,10 @@ export const api = {
   gitCheckout: (id: string, branch: string) => invoke<void>("git_checkout", { id, branch }),
   gitPull: (id: string) => invoke<string>("git_pull", { id }),
   updateCheck: () => invoke<UpdateInfo>("update_check"),
-  updateStart: () => invoke<void>("update_start"),
+  setReleaseChannel: (channel: ReleaseChannel) => invoke<void>("set_release_channel", { channel }),
+  updateStart: (version: string) => invoke<void>("update_start", { version }),
   updateProgress: () => invoke<UpdateProgress>("update_progress"),
-  updateRestart: (keepApps: boolean) => invoke<void>("update_restart", { keepApps }),
+  updateRestart: (keepApps: boolean, version: string) => invoke<void>("update_restart", { keepApps, version }),
   hostInfo: () => invoke<HostInfo>("host_info"),
   setBackgroundHost: (enabled: boolean) => invoke<void>("set_background_host", { enabled }),
   hostKillStale: () => invoke<void>("host_kill_stale"),

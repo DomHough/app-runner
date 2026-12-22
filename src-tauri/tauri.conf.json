@@ -11,13 +11,37 @@
   },
   "app": {
     "windows": [
-      { "title": "App Runner", "width": 1200, "height": 780, "minWidth": 800, "minHeight": 500 }
+      {
+        "title": "App Runner",
+        "width": 1200,
+        "height": 780,
+        "minWidth": 800,
+        "minHeight": 500
+      }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": null
+    }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCQTdDN0YzODlEN0UwODAKUldTQTROZUo4OGVudXlzczRvSU1KM2xqaEhMRHdlQVV1UkxaMWdQUFNEbnAvWVllU3p6OGdZTDAK",
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
