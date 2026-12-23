@@ -6,7 +6,7 @@ use runner_core::config;
 use runner_core::docker::{self, DockerStatus};
 use runner_core::git::{self, GitInfo};
 use runner_core::launch::{self, LaunchSpec};
-use runner_core::model::{App, Config, Group, LaunchConfig, Profile};
+use runner_core::model::{App, Config, Group, LaunchConfig, Profile, ReleaseChannel};
 use runner_core::portmap::{self, Input as PortInput, Kind as PortKind, Row as PortRow};
 use runner_core::ports;
 use runner_core::host::{self, ConnectError, HostOptions, RemoteManager};
@@ -171,41 +171,58 @@ async fn start_docker() -> Res<()> {
     blocking(docker::start_desktop).await?.map_err(err)
 }
 
-/// Compares the commit this launcher was built from with master on origin.
+/// Check the published releases for this user's selected channel.
 #[tauri::command]
-async fn update_check() -> Res<update::UpdateInfo> {
-    blocking(update::check).await
+async fn update_check(app: AppHandle, ctx: State<'_, Ctx>) -> Res<update::UpdateInfo> {
+    let channel = ctx.config.lock().unwrap().release_channel;
+    Ok(update::check(&app, channel).await)
 }
 
 #[tauri::command]
-fn update_start(ctx: State<Ctx>) -> Res<()> {
-    update::start(&ctx.dir)
-}
-
-#[tauri::command]
-fn update_progress(ctx: State<Ctx>) -> update::Progress {
-    update::progress(&ctx.dir)
-}
-
-/// Exits so the (already built) update can install itself. `keep_apps` leaves the apps running in
-/// the background host, which the restarted launcher reattaches to; otherwise everything stops.
-#[tauri::command]
-fn update_restart(app: AppHandle, ctx: State<Ctx>, keep_apps: bool) -> Res<()> {
-    if keep_apps && ctx.remote.is_none() {
-        return Err("Apps can only keep running when the background host is enabled".into());
-    }
-    update::approve(&ctx.dir)?;
-    std::thread::spawn(move || {
-        let ctx = app.state::<Ctx>();
-        ctx.shells.close_all();
-        match (&ctx.remote, keep_apps) {
-            (Some(_), true) => {}
-            (Some(r), false) => r.shutdown(),
-            (None, _) => ctx.manager.stop_all(),
-        }
-        app.exit(0);
-    });
+fn set_release_channel(ctx: State<Ctx>, service: State<update::Service>, channel: ReleaseChannel) -> Res<()> {
+    let mut cfg = ctx.config.lock().unwrap();
+    if cfg.release_channel == channel { return Ok(()); }
+    service.clear()?;
+    let mut changed = cfg.clone();
+    changed.release_channel = channel;
+    ctx.persist(&changed)?;
+    *cfg = changed;
     Ok(())
+}
+
+#[tauri::command]
+async fn update_start(app: AppHandle, ctx: State<'_, Ctx>, service: State<'_, update::Service>, version: String) -> Res<()> {
+    let channel = {
+        let cfg = ctx.config.lock().unwrap();
+        service.begin(&version)?;
+        cfg.release_channel
+    };
+    service.download(&app, channel, &version).await
+}
+
+#[tauri::command]
+fn update_progress(service: State<update::Service>) -> update::Progress {
+    service.progress()
+}
+
+/// Install the verified update and restart the launcher. The background host can survive the restart.
+#[tauri::command]
+async fn update_restart(app: AppHandle, keep_apps: bool, version: String) -> Res<()> {
+    blocking(move || {
+        let ctx = app.state::<Ctx>();
+        if keep_apps && ctx.remote.is_none() {
+            return Err("Apps can only keep running when the background host is enabled".into());
+        }
+        app.state::<update::Service>().install(&version, || {
+            ctx.shells.close_all();
+            match (&ctx.remote, keep_apps) {
+                (Some(_), true) => {}
+                (Some(r), false) => r.shutdown(),
+                (None, _) => ctx.manager.stop_all(),
+            }
+        })?;
+        app.restart();
+    }).await?
 }
 
 #[derive(Serialize)]
@@ -653,6 +670,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Service::default())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let config = config::load(&dir);
@@ -710,7 +729,7 @@ fn main() {
             stop_app, start_group, stop_group,
             get_buffer, ports_overview, docker_status, start_docker, compose_info, compose_up, compose_stop,
             git_status, git_branches, git_checkout, git_pull,
-            update_check, update_start, update_progress, update_restart, host_info, set_background_host, host_kill_stale,
+            update_check, set_release_channel, update_start, update_progress, update_restart, host_info, set_background_host, host_kill_stale,
             open_shell, write_shell, resize_shell, close_shell
         ])
         .run(tauri::generate_context!())

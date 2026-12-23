@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type DockerStatus, type HostInfo } from "../api";
+import { api, type DockerStatus, type HostInfo, type ReleaseChannel } from "../api";
 import { useUpdate } from "../useUpdate";
 import UpdateDialog from "./UpdateDialog";
 
@@ -26,7 +26,7 @@ export default function Topbar({ view, onView, conflicts, status, starting, onSt
           ? "Docker is not running"
           : "Checking Docker…";
   const update = useUpdate();
-  const [updating, setUpdating] = useState(false);
+  const [updating, setUpdating] = useState<{ version: string; current: string } | null>(null);
   const [host, setHost] = useState<HostInfo | null>(null);
   useEffect(() => {
     api.hostInfo().then(setHost).catch(() => {});
@@ -62,12 +62,22 @@ export default function Topbar({ view, onView, conflicts, status, starting, onSt
           <span>Keep apps running{pending ? " (after restart)" : ""}</span>
         </label>
       )}
+      {update.info && (
+        <label className="check-row" title={update.error ?? `Installed version ${update.info.current}`}>
+          <span>Releases</span>
+          <select aria-label="Release channel" value={update.info.channel} disabled={!!updating || update.changing} onChange={(e) => void update.setChannel(e.target.value as ReleaseChannel)}>
+            <option value="prod">Production</option>
+            <option value="dev">Development</option>
+          </select>
+        </label>
+      )}
       {update.info?.available && (
-        <button className="git-pull" onClick={() => setUpdating(true)} title="A newer version is on master">
+        <button className="git-pull" onClick={() => { if (update.info?.latest) setUpdating({ version: update.info.latest, current: update.info.current }); }} title={`Version ${update.info.latest} is available`}>
           Update available
         </button>
       )}
-      {updating && <UpdateDialog onClose={() => { setUpdating(false); update.check(); }} />}
+      {updating && <UpdateDialog {...updating} onClose={() => { setUpdating(null); void update.check(); }} />}
+      {update.error && <button title={update.error} onClick={() => void update.check()}>Update check failed · retry</button>}
       <div className="docker-status" title="Status of the Docker engine">
         <span className={`dot ${dot}`} /> {text}
         {status === "stopped" && !starting && <button onClick={onStart}>Start Docker</button>}

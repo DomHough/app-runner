@@ -1,7 +1,7 @@
 use std::process::Command;
 
 fn main() {
-    // Commit this build was made from; the launcher compares it with master to offer updates.
+    // Commit this build was made from; background host copies are named by build.
     println!("cargo:rerun-if-env-changed=APP_RUNNER_SHA");
     // Watching a path that never exists makes cargo rerun this script on every build, so the SHA
     // always matches HEAD (.git/HEAD alone doesn't change when the branch ref moves on a pull).
